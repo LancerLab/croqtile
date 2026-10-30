@@ -1,0 +1,18 @@
+// RUN: not choreo -es -t cute -arch=sm_86 %s -o /dev/null 2>&1 | FileCheck %s
+
+// The active thread extent of a group must not exceed the physical group
+// width; a larger value has no lanes to run on.
+
+__co__ auto foo(s32 [64] input) {
+  s32 [input.span] output;
+  parallel p by 1 : block {
+    parallel g by 1 : group {
+      parallel t by 33 : thread {
+        output.at(t) = input.at(t);
+      }
+    }
+  }
+  return output;
+}
+
+// CHECK: error: The total thread dimension must not exceed 32 when 'group' exists for SM_86.

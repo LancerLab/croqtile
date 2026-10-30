@@ -323,7 +323,15 @@ private:
         case ParallelLevel::GROUPx4:
           lc.SetGroupx4Count(pb->BoundValues());
           break;
-        case ParallelLevel::THREAD: lc.SetThreadCount(pb->BoundValues()); break;
+        case ParallelLevel::THREAD:
+          if (pb->HasAllocatedWidth()) {
+            ValueList dims;
+            dims.push_back(sbe::nu((int64_t)pb->GetAllocatedWidth()));
+            lc.SetThreadCount(dims);
+          } else {
+            lc.SetThreadCount(pb->BoundValues());
+          }
+          break;
         default:
           choreo_unreachable("The explicit parallel-by level " +
                              STR(pb->GetLevel()) + " is not supported.");

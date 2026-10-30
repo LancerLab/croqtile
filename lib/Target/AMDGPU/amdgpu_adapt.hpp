@@ -109,11 +109,14 @@ public:
     auto ppb = cgi.GetPBTree(fname).GetParent(pb);
     assert(ppb->GetLevel() == ParallelLevel::GROUP);
 
-    auto wavefront_size = CCtx().GetMinGroupDim();
+    auto wavefront_size = CCtx().GetLevelWidth(ParallelLevel::GROUP);
     if (ppb->IsEnforced()) {
-      auto msg = "The total thread dimension must be a multiple of " +
+      // HIP has no per-lane masking for partial groups yet, so the thread
+      // level must fill the wavefront exactly.
+      auto msg = "The total thread dimension must equal " +
                  std::to_string(wavefront_size) +
-                 " (wavefront size) when 'group' exists for " + cur_arch + ".";
+                 " (wavefront size) when 'group' exists for " + cur_arch +
+                 "; partial thread levels are not supported yet.";
       Assess(sbe::oc_eq(total_threads, sbe::nu((int64_t)wavefront_size)), msg,
              *pb, pb);
     }
@@ -130,7 +133,9 @@ public:
         return n->BoundValue();
       };
 
-      auto physical = total_threads;
+      auto physical = pb->HasAllocatedWidth()
+                          ? sbe::nu((int64_t)pb->GetAllocatedWidth())
+                          : total_threads;
       auto group_bv = GetPBTotal(ppb);
       if (IsValidValueItem(group_bv))
         physical = (physical * group_bv)->Normalize();

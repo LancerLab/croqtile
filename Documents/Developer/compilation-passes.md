@@ -81,6 +81,8 @@ Shows the value numbering process and simplification results.
 
 - Fills in implicit parallel variables (anonymous `parallel by N`).
 - Normalizes `parallel-by` annotations (`: block`, `: group`, `: thread`).
+- Fills the parallel-by level ladder (`ParaByFiller`); see
+  [Pass Functionality Reference](pass-functionality.md) for a detailed walkthrough.
 - Expands syntactic sugar (e.g., `foreach x in N` to `with x in N { foreach x }`).
 
 *(Reference: `tests/norm/pb_norm_group.co`)*

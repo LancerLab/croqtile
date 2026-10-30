@@ -990,7 +990,10 @@ bool CuteCodeGen::BeforeVisitImpl(AST::Node& n) {
 
         std::string tid_expr;
         if (bdim_level == ParallelLevel::GROUPx4)
-          tid_expr = "(threadIdx.x % 128)";
+          tid_expr =
+              "(threadIdx.x % " +
+              std::to_string(CCtx().GetLevelWidth(ParallelLevel::GROUPx4)) +
+              ")";
         else if (!current_thread_count_expr.empty())
           tid_expr = "__choreo_vtid_x";
         else
@@ -1307,6 +1310,8 @@ bool CuteCodeGen::InMidVisitImpl(AST::Node& n) {
   return true;
 }
 
+static bool NeedsPartialWarpGuard(AST::ParallelBy* pb);
+
 bool CuteCodeGen::AfterVisitImpl(AST::Node& n) {
   if (trace_visit) dbgs() << "After visiting " << n.TypeNameString() << "\n";
 
@@ -1369,6 +1374,10 @@ bool CuteCodeGen::AfterVisitImpl(AST::Node& n) {
   } else if (auto pb = dyn_cast<AST::ParallelBy>(&n)) {
     levels.pop();
     cooperative_stack_.pop();
+    if (!IsHost() && NeedsPartialWarpGuard(pb)) {
+      DecrDeviceIndent();
+      ds << d_indent << "}\n";
+    }
     // only on device-side
     bool is_deferred_block = !pb->IsOuter() &&
                              pb->GetLevel() == ParallelLevel::BLOCK &&
@@ -3460,6 +3469,16 @@ bool CuteCodeGen::Visit(AST::Assignment& n) {
   return false;
 }
 
+// A THREAD level with a physical lane width larger than its active bound is a
+// partial group: lanes above the bound must be masked off.
+static bool NeedsPartialWarpGuard(AST::ParallelBy* pb) {
+  if (pb->GetLevel() != ParallelLevel::THREAD) return false;
+  if (pb->SubPVCount() != 1) return false;
+  if (!pb->HasAllocatedWidth()) return false;
+  auto v = VIInt(pb->BoundValue());
+  return v.has_value() && (size_t)v.value() < pb->GetAllocatedWidth();
+}
+
 bool CuteCodeGen::Visit(AST::ParallelBy& n) {
   TraceEachVisit(n);
 
@@ -3475,7 +3494,15 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
   case ParallelLevel::BLOCK: lconfig.SetBlockCount(n.BoundValues()); break;
   case ParallelLevel::GROUP: lconfig.SetGroupCount(n.BoundValues()); break;
   case ParallelLevel::GROUPx4: lconfig.SetGroupx4Count(n.BoundValues()); break;
-  case ParallelLevel::THREAD: lconfig.SetThreadCount(n.BoundValues()); break;
+  case ParallelLevel::THREAD:
+    if (n.HasAllocatedWidth()) {
+      ValueList dims;
+      dims.push_back(sbe::nu((int64_t)n.GetAllocatedWidth()));
+      lconfig.SetThreadCount(dims);
+    } else {
+      lconfig.SetThreadCount(n.BoundValues());
+    }
+    break;
   default: break;
   }
 
@@ -3918,6 +3945,12 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
   }
   EmitDeviceVirtualIndices(&n);
 
+  if (!IsHost() && NeedsPartialWarpGuard(&n)) {
+    auto active = (int64_t)VIInt(n.BoundValue()).value();
+    ds << d_indent << "if (" << vid_pfx << "tid_x < " << active << ") {\n";
+    IncrDeviceIndent();
+  }
+
   return true;
 }
 
@@ -4211,11 +4244,10 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
           RemoveSuffix(f_buf_name, ".data()"), f_buf.second,
           f_sty->GetStorage(), f_sty->ElementType(), f_mds_shape, false,
           f_mds_offset, ValueSTR(f_stride, false, true), {}, false);
-      const auto t_mds =
-          GenTensorDecl(RemoveSuffix(t_buf_name, ".data()"), t_buf.second,
-                        t_sty->GetStorage(), t_sty->ElementType(), t_mds_shape,
-                        false, t_mds_offset, t_mds_stride_str, {},
-                        use_wgmma_layout_t, swizzle_mode);
+      const auto t_mds = GenTensorDecl(
+          RemoveSuffix(t_buf_name, ".data()"), t_buf.second,
+          t_sty->GetStorage(), t_sty->ElementType(), t_mds_shape, false,
+          t_mds_offset, t_mds_stride_str, {}, use_wgmma_layout_t, swizzle_mode);
       f_mds_name = f_mds.first;
       t_mds_name = t_mds.first;
       ds << f_mds.second;
@@ -4247,15 +4279,12 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
       ParallelLevel lvl = n.GetLevel();
       std::string guard;
       switch (lvl) {
-      case ParallelLevel::BLOCK:
-        guard = "if (__CHOREO_BLOCK_SINGLE__) ";
-        break;
+      case ParallelLevel::BLOCK: guard = "if (__CHOREO_BLOCK_SINGLE__) "; break;
       case ParallelLevel::GROUP:
       case ParallelLevel::GROUPx4:
         guard = "if (__CHOREO_GROUP_SINGLE__) ";
         break;
-      default:
-        break; // THREAD: every lane copies its own slice.
+      default: break; // THREAD: every lane copies its own slice.
       }
       if (!guard.empty()) {
         ds << d_indent << guard << "{\n";
@@ -8624,9 +8653,8 @@ bool CuteCodeGen::Visit(AST::WithIn& n) {
     auto m1 = cast<AST::Identifier>(n.GetMatchers()[0]);
     const std::string elem_prefix = n.with->name + "__elem__";
     const std::string iv_suffix =
-        m1->name.compare(0, elem_prefix.size(), elem_prefix) == 0
-            ? n.with->name
-            : m1->name;
+        m1->name.compare(0, elem_prefix.size(), elem_prefix) == 0 ? n.with->name
+                                                                  : m1->name;
     ssm.RemapDeviceSymbol(InScopeName(m1->name), "__iv_" + iv_suffix);
     ssm.RemapHostSymbol(InScopeName(m1->name), "__iv_" + iv_suffix);
     ssm.RemapDeviceSymbol(InScopeName(n.with->name), "__iv_" + iv_suffix);
@@ -9950,6 +9978,8 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
   // Use [[maybe_unused]] to suppress NVCC warnings for virtual indices
   // that may not be referenced in every kernel.
   const char* mu = "[[maybe_unused]] ";
+  const size_t group_dim = CCtx().GetLevelWidth(ParallelLevel::GROUP);
+  const size_t groupx4_dim = CCtx().GetLevelWidth(ParallelLevel::GROUPx4);
 
   switch (pb->GetLevel()) {
   case ParallelLevel::GROUPx4: {
@@ -9959,15 +9989,18 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
     std::string vid_y = vid_pfx + "g4id_y";
     std::string vid_z = vid_pfx + "g4id_z";
     if (pb->AllSubPVs().size() == 1) {
-      ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x / 128;\n";
+      ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x / "
+         << groupx4_dim << ";\n";
     } else if (pb->AllSubPVs().size() == 2) {
-      ds << d_indent << mu << "auto " << g4id << " = threadIdx.x / 128;\n";
+      ds << d_indent << mu << "auto " << g4id << " = threadIdx.x / "
+         << groupx4_dim << ";\n";
       ds << d_indent << mu << "auto " << vid_x << " = " << g4id << " / "
          << ValueSTR(pv_y) << ";\n";
       ds << d_indent << mu << "auto " << vid_y << " = " << g4id << " % "
          << ValueSTR(pv_y) << ";\n";
     } else if (pb->AllSubPVs().size() == 3) {
-      ds << d_indent << mu << "auto " << g4id << " = threadIdx.x / 128;\n";
+      ds << d_indent << mu << "auto " << g4id << " = threadIdx.x / "
+         << groupx4_dim << ";\n";
       ds << d_indent << mu << "auto " << vid_x << " = " << g4id << " / "
          << ValueSTR(pv_y) << " / " << ValueSTR(pv_z) << ";\n";
       ds << d_indent << mu << "auto " << vid_y << " = " << g4id << " / "
@@ -9987,15 +10020,18 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
     std::string vid_y = vid_pfx + "gid_y";
     std::string vid_z = vid_pfx + "gid_z";
     if (pb->AllSubPVs().size() == 1) {
-      ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x / 32;\n";
+      ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x / "
+         << group_dim << ";\n";
     } else if (pb->AllSubPVs().size() == 2) {
-      ds << d_indent << mu << "auto " << gid << " = threadIdx.x / 32;\n";
+      ds << d_indent << mu << "auto " << gid << " = threadIdx.x / " << group_dim
+         << ";\n";
       ds << d_indent << mu << "auto " << vid_x << " = " << gid << " / "
          << ValueSTR(pv_y) << ";\n";
       ds << d_indent << mu << "auto " << vid_y << " = " << gid << " % "
          << ValueSTR(pv_y) << ";\n";
     } else if (pb->AllSubPVs().size() == 3) {
-      ds << d_indent << mu << "auto " << gid << " = threadIdx.x / 32;\n";
+      ds << d_indent << mu << "auto " << gid << " = threadIdx.x / " << group_dim
+         << ";\n";
       ds << d_indent << mu << "auto " << vid_x << " = " << gid << " / "
          << ValueSTR(pv_y) << " / " << ValueSTR(pv_z) << ";\n";
       ds << d_indent << mu << "auto " << vid_y << " = " << gid << " / "
@@ -10016,18 +10052,22 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
     std::string vid_z = vid_pfx + "tid_z";
     if (pb->AllSubPVs().size() == 1) {
       if (bdim_level == ParallelLevel::GROUPx4)
-        ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x % 128;\n";
+        ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x % "
+           << groupx4_dim << ";\n";
       else if (bdim_level == ParallelLevel::GROUP)
-        ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x % 32;\n";
+        ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x % "
+           << group_dim << ";\n";
       else if (bdim_level == ParallelLevel::THREAD)
         ds << d_indent << mu << "auto " << vid_x << " = threadIdx.x;\n";
       else
         choreo_unreachable("invalid bdim level.");
     } else if (pb->AllSubPVs().size() == 2) {
       if (bdim_level == ParallelLevel::GROUPx4)
-        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % 128;\n";
+        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % "
+           << groupx4_dim << ";\n";
       else if (bdim_level == ParallelLevel::GROUP)
-        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % 32;\n";
+        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % "
+           << group_dim << ";\n";
       else if (bdim_level == ParallelLevel::THREAD)
         ds << d_indent << mu << "auto " << tid << " = threadIdx.x;\n";
       else
@@ -10039,9 +10079,11 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
          << ValueSTR(pv_y) << ";\n";
     } else if (pb->AllSubPVs().size() == 3) {
       if (bdim_level == ParallelLevel::GROUPx4)
-        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % 128;\n";
+        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % "
+           << groupx4_dim << ";\n";
       else if (bdim_level == ParallelLevel::GROUP)
-        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % 32;\n";
+        ds << d_indent << mu << "auto " << tid << " = threadIdx.x % "
+           << group_dim << ";\n";
       else if (bdim_level == ParallelLevel::THREAD)
         ds << d_indent << mu << "auto " << tid << " = threadIdx.x;\n";
       else
@@ -11346,7 +11388,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
               if (frag_apply_iv_map_.count(id->name)) {
                 AppendLinear(sbe::sym(frag_apply_iv_map_.at(id->name)));
               } else if (within_map.count(InScopeNameForRef(id->name)) &&
-                         within_map.at(InScopeNameForRef(id->name)).size() > 1) {
+                         within_map.at(InScopeNameForRef(id->name)).size() >
+                             1) {
                 auto ivs = within_map.at(InScopeNameForRef(id->name));
                 for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr)
                   AppendLinear(sbe::sym(*iv_itr));
@@ -11398,7 +11441,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
               if (frag_apply_iv_map_.count(id->name)) {
                 AppendOffset(sbe::sym(frag_apply_iv_map_.at(id->name)));
               } else if (within_map.count(InScopeNameForRef(id->name)) &&
-                         within_map.at(InScopeNameForRef(id->name)).size() > 1) {
+                         within_map.at(InScopeNameForRef(id->name)).size() >
+                             1) {
                 auto ivs = within_map.at(InScopeNameForRef(id->name));
                 for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr)
                   AppendOffset(sbe::sym(*iv_itr));

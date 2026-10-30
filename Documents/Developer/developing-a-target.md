@@ -84,6 +84,31 @@ Register the target in `lib/target_registry.hpp` so the compiler can find it via
 registry.add("newtarget", std::make_unique<NewTarget>());
 ```
 
+### Parallel Levels and Width Limits
+
+A target declares its parallel levels and the hardware width of each:
+
+- `GetParallelLevels(arch)` -- the levels that exist, outer to inner (for
+  example `SEQ, BLOCK, GROUPx4, GROUP, THREAD`).
+- `GetLevelWidth(level, arch)` -- the **fixed** number of hardware lanes per
+  unit of that level, or 0 when the level is adaptive (its width follows the
+  declared count) or absent. CUDA: `GROUP = 32`, `GROUPx4 = 128`.
+- `GetMaxLevelWidth(level, arch)` -- the maximum lanes per unit. It defaults to
+  `GetLevelWidth`; for an adaptive level it is the hardware cap. Returns 0 when
+  the level is absent.
+- `GetMaxParallelByCount(level, arch)` -- a capacity limit on the *number* of
+  units at that level (0 = unconstrained). This is distinct from the width.
+- `GetMaxThreadsPerBlock(arch)` -- bounds the product of thread x group x
+  group-4 counts.
+
+The parallel-by filler uses the fixed width to materialize missing levels
+(for example, a `group` leaf gets a `thread` level with count 32) and records
+each level's allocated width. The target adapters validate the declared counts
+against these limits -- for example, a `group-4` must span the full warpgroup
+width. A level whose width is adaptive (for example, subthreads per group on
+some targets) leaves the allocated width at 0 and uses the declared count at
+launch.
+
 ---
 
 ## Step 3: Implement Code Generation

@@ -212,7 +212,7 @@ struct TargetInfo {
 
 class Target {
 public:
-  virtual ~Target(){};
+  virtual ~Target() {};
 
   // Target hooks -- keep these abstract
   virtual const std::string Name() const = 0;
@@ -260,8 +260,21 @@ public:
     return GetMemCapacity(Storage::LOCAL, arch);
   }
   virtual size_t GetMemAlignmentByte(const Storage&, const ArchId&) const = 0;
-  virtual size_t GetMinGroupDim(const ArchId& arch) const {
-    choreo_unreachable("unsupported target '" + Name() + "(" + arch + ")'.");
+  // Fixed number of hardware lanes per unit of a parallel level, or 0 when the
+  // level's width is adaptive (chosen from the program) or the level is absent.
+  // "Fixed" means the hardware mandates the exact width (e.g. a warp). This is
+  // a stride, distinct from GetMaxParallelByCount (a capacity limit on the
+  // number of units) and GetMaxGroupDim (max fan-out).
+  virtual size_t GetLevelWidth(ParallelLevel /*pl*/,
+                               const ArchId& /*arch*/) const {
+    return 0;
+  }
+
+  // Maximum number of hardware lanes per unit of a parallel level. For a fixed
+  // level this equals GetLevelWidth; for an adaptive level it is the hardware
+  // cap (e.g. subthreads per group). Returns 0 when the level is absent.
+  virtual size_t GetMaxLevelWidth(ParallelLevel pl, const ArchId& arch) const {
+    return GetLevelWidth(pl, arch);
   }
   // Max total count for a parallel-by at the given level.  Returns 0 if the
   // level is unconstrained for this target/arch. Implemented by targets to

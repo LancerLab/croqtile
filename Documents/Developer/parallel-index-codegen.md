@@ -52,6 +52,25 @@ flat group index, then each dimension is `gid / (product of trailing bounds)
 These are codegen-emitted locals, **not** runtime helpers -- there is no
 `__choreo_v*` symbol in `runtime/`.
 
+### Count vs width and partial groups
+
+The value after `by` is a **count** (how many units), not a lane width. The
+lane width is a target property (`Target::GetLevelWidth`): `group` = 32 and
+`groupx4` = 128 on CUDA. The filler records the fixed width on the node as
+`allocated_width` (0 for virtual placeholders and for adaptive-width targets).
+
+A one-dimensional `thread` count below the enclosing group width is a partial
+group: the launch keeps the full allocated width and the prelude is guarded:
+
+```cuda
+auto __choreo_vtid_x = threadIdx.x % 32;
+if (__choreo_vtid_x < active) { ... }
+```
+
+A multi-dimensional thread count must equal the group width, and a `group-4`
+must always be the full 128-thread warpgroup. An explicit `group` is not
+allowed inside `group-4`; the filler only inserts a placeholder there.
+
 ## Normalization Invariant: THREAD always sits directly under GROUP
 
 `ParaByFiller` in `lib/normalize.hpp` (`FillMissingLevels`,
@@ -66,7 +85,8 @@ Consequences:
   `parallel ... : group`); otherwise it is auto-inserted (non-enforced) with
   size 1, and the `thread` parallel effectively spans the whole block.
 - A standalone `parallel ... by [N]` with no explicit level is expanded to
-  `block -> group -> thread` (the `group` is auto-inserted with size 1).
+  `block -> groupx4 -> group -> thread` on WGMMA-enabled targets (`groupx4`
+  auto-inserted with size 1), or `block -> group -> thread` otherwise.
 
 The thread lane width therefore depends on whether the enclosing `group` is
 *enforced*: `% 32` under an enforced `group`, `% 128` under an enforced
@@ -144,6 +164,11 @@ coir.parallel (%arg) in [1] level = #coir.level<group> attributes {coir.enforced
 ```
 
 `emitParallel` reads it via `op->getAttrOfType<mlir::BoolAttr>("coir.enforced")`.
+
+`ASTCoIRGen` also records the fixed lane width as an integer `coir.allocated`
+attribute. `EmitCUDA` uses it for the thread lane modulus, the partial-group
+guard, and the launch width, so a partial group keeps a full-width launch in
+the CoIR path too.
 
 ### Regression note
 

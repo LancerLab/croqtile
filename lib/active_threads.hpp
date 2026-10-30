@@ -1,6 +1,8 @@
 #ifndef __CHOREO_ACTIVE_THREADS_HPP__
 #define __CHOREO_ACTIVE_THREADS_HPP__
 
+#include "context.hpp"
+#include "target_utils.hpp"
 #include "visitor.hpp"
 #include <map>
 #include <optional>
@@ -30,16 +32,14 @@ private:
   std::vector<std::vector<bool>> mask_stack;
   int64_t thread_dim = -1;
 
-  static constexpr int64_t THREADS_PER_WARPGROUP = 128;
-  static constexpr int64_t THREADS_PER_WARP = 32;
+  static constexpr int64_t THREADS_PER_UNIT_THREAD = 1;
 
   int64_t ThreadsPerUnit(ParallelLevel level) const {
-    switch (level) {
-    case ParallelLevel::GROUPx4: return THREADS_PER_WARPGROUP;
-    case ParallelLevel::GROUP: return THREADS_PER_WARP;
-    case ParallelLevel::THREAD: return 1;
-    default: return 0;
-    }
+    if (level == ParallelLevel::THREAD) return THREADS_PER_UNIT_THREAD;
+    if (CCtx().GetMaxLevelWidth(level) == 0) return 0; // level absent
+    size_t fixed = CCtx().GetLevelWidth(level);
+    // Adaptive levels (e.g. subthreads per group) keep a unit stride here.
+    return fixed > 0 ? (int64_t)fixed : THREADS_PER_UNIT_THREAD;
   }
 
   bool IsThreadLevel(ParallelLevel level) const {

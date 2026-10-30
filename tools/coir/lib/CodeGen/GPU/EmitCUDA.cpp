@@ -111,10 +111,7 @@ public:
 private:
   bool hasTMA = false;
   bool hasDMA = false;
-  // Mirrors the native emitter's `bdim_level`: the innermost *enforced* group
-  // level currently in scope (GROUP or GROUPx4), used to derive the virtual
-  // thread index. Stays THREAD when no group is enforced, meaning a THREAD
-  // parallel spans the whole block and its index is the raw threadIdx.x.
+  // Innermost enforced group level; derives the virtual thread index.
   coir::ParallelLevel bdimLevel = coir::ParallelLevel::THREAD;
   DenseSet<Value> mmaAccumulators;
   DenseMap<Value, std::string> mmaFragRoles;
@@ -935,7 +932,12 @@ private:
       if (lvl == coir::ParallelLevel::BLOCK)
         dims.grid = bv;
       else if (lvl == coir::ParallelLevel::THREAD) {
-        dims.block = bv;
+        auto allocAttr =
+            par->getAttrOfType<mlir::IntegerAttr>("coir.allocated");
+        if (allocAttr && allocAttr.getInt() > 0 && bv.size() == 1)
+          dims.block = {allocAttr.getInt()};
+        else
+          dims.block = bv;
         hasThreadLevel = true;
       } else if (lvl == coir::ParallelLevel::GROUP ||
                  lvl == coir::ParallelLevel::GROUPx4) {
@@ -2063,6 +2065,7 @@ private:
     incIndent();
 
     auto savedBdimLevel = bdimLevel;
+    bool threadGuardOpen = false;
 
     if (level == ParallelLevel::BLOCK) {
       for (unsigned i = 0; i < args.size(); ++i) {
@@ -2070,27 +2073,36 @@ private:
         valueNames[args[i]] = dim;
       }
     } else if (level == ParallelLevel::THREAD) {
-      // The virtual thread index is a lane within the innermost *enforced*
-      // group currently in scope: % 128 under an enforced group-4, % 32 under
-      // an enforced group, and the full block-wide thread index when no group
-      // is enforced (the thread parallel then spans the whole block).
-      int laneMask = (bdimLevel == ParallelLevel::GROUPx4)   ? 128
-                     : (bdimLevel == ParallelLevel::GROUP)   ? 32
-                                                             : 0;
+      // Lane index within the innermost enforced group (raw when none).
+      auto allocAttr = op->getAttrOfType<mlir::IntegerAttr>("coir.allocated");
+      int laneMask = (allocAttr && allocAttr.getInt() > 0)
+                         ? (int)allocAttr.getInt()
+                         : (bdimLevel == ParallelLevel::GROUPx4) ? 128
+                         : (bdimLevel == ParallelLevel::GROUP)   ? 32
+                                                                 : 0;
       os() << getIndent()
            << "[[maybe_unused]] auto __choreo_vtid_x = threadIdx.x";
       if (laneMask) os() << " % " << laneMask;
       os() << ";\n";
       for (unsigned i = 0; i < args.size(); ++i)
         valueNames[args[i]] = "__choreo_vtid_x";
+      int64_t active = 1;
+      for (auto b : bounds) active *= b;
+      if (laneMask > 0 && active > 0 && active < laneMask) {
+        os() << getIndent() << "if (__choreo_vtid_x < " << active << ") {\n";
+        incIndent();
+        threadGuardOpen = true;
+      }
     } else if (level == ParallelLevel::GROUP ||
                level == ParallelLevel::GROUPx4) {
-      // Only an *enforced* group narrows the thread index to a warp lane.
-      auto enforced =
-          op->getAttrOfType<mlir::BoolAttr>("coir.enforced");
+      // Enforced group narrows the thread index to a warp lane.
+      auto enforced = op->getAttrOfType<mlir::BoolAttr>("coir.enforced");
       if (enforced && enforced.getValue()) bdimLevel = level;
       int warpScale = (level == ParallelLevel::GROUPx4) ? 4 : 1;
       int warpSize = 32 * warpScale;
+      auto gAllocAttr = op->getAttrOfType<mlir::IntegerAttr>("coir.allocated");
+      if (gAllocAttr && gAllocAttr.getInt() > 0)
+        warpSize = (int)gAllocAttr.getInt();
       std::string gidName = (level == ParallelLevel::GROUPx4)
                                 ? "__choreo_vg4id"
                                 : "__choreo_vgid";
@@ -2127,6 +2139,10 @@ private:
 
     for (auto &bodyOp : body.front().getOperations())
       emitOp(&bodyOp);
+    if (threadGuardOpen) {
+      decIndent();
+      os() << getIndent() << "}\n";
+    }
     decIndent();
     os() << getIndent() << "}\n";
 

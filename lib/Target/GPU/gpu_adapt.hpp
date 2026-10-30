@@ -141,10 +141,22 @@ public:
       auto ppb = cgi.GetPBTree(fname).GetParent(pb);
       assert(ppb->GetLevel() == ParallelLevel::GROUP);
       if (ppb->IsEnforced()) {
-        auto msg = "The total thread dimension must be a multiple of 32 "
-                   "when 'group' exists for " +
-                   ToUpper(CCtx().GetArch()) + ".";
-        Assess(sbe::oc_eq(total_threads, sbe::nu(32)), msg, *pb, pb);
+        auto group_dim = (int64_t)CCtx().GetLevelWidth(ParallelLevel::GROUP);
+        if (pb->SubPVCount() > 1) {
+          // Partial multi-dimensional thread levels are not decomposed yet:
+          // require them to fill the group exactly.
+          auto msg = "A multi-dimensional thread level must equal the full " +
+                     std::to_string(group_dim) + "-lane group width for " +
+                     ToUpper(CCtx().GetArch()) + ".";
+          Assess(sbe::oc_eq(total_threads, sbe::nu(group_dim)), msg, *pb, pb);
+        } else {
+          auto msg = "The total thread dimension must not exceed " +
+                     std::to_string(group_dim) + " when 'group' exists for " +
+                     ToUpper(CCtx().GetArch()) + ".";
+          auto pred =
+              sbe::cmp("<=", total_threads, sbe::nu(group_dim))->Normalize();
+          Assess(pred, msg, *pb, pb);
+        }
       }
 
       if (TargetHasLevel(ParallelLevel::GROUPx4)) {
@@ -155,10 +167,15 @@ public:
                              "parallel-by is not supported by " +
                                  ToUpper(CCtx().GetArch()) + ".");
         else if (gppb->IsEnforced()) {
-          auto msg = "The total thread dimension must be a multiple of "
-                     "128 when 'group-4' exists for " +
-                     ToUpper(CCtx().GetArch()) + ".";
-          Assess(sbe::oc_eq(total_threads, sbe::nu(128)), msg, *pb, pb);
+          // A group-4 is a warpgroup: four full warps. Partial warpgroup
+          // counts are not valid (e.g. WGMMA requires all 128 threads).
+          auto groupx4_dim =
+              (int64_t)CCtx().GetLevelWidth(ParallelLevel::GROUPx4);
+          auto msg = "The group-4 thread dimension must equal " +
+                     std::to_string(groupx4_dim) +
+                     " (the full warpgroup) for " + ToUpper(CCtx().GetArch()) +
+                     ".";
+          Assess(sbe::oc_eq(total_threads, sbe::nu(groupx4_dim)), msg, *pb, pb);
         }
       }
 
@@ -181,7 +198,11 @@ public:
           return n->BoundValue();
         };
 
-        auto physical = total_threads;
+        // A physical thread level launches its allocated width, not the
+        // declared (active) bound, so count allocated lanes per group.
+        auto physical = pb->HasAllocatedWidth()
+                            ? sbe::nu((int64_t)pb->GetAllocatedWidth())
+                            : total_threads;
 
         // Multiply by group bound (GROUP is always the direct parent of
         // THREAD after normalization).

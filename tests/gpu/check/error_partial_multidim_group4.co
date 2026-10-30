@@ -1,0 +1,18 @@
+// RUN: not choreo -es -t cute -arch=sm_90a %s -o /dev/null 2>&1 | FileCheck %s
+
+// A multi-dimensional thread level under group-4 must fill all 128 lanes.
+
+__co__ auto foo(s32 [128] input) {
+  s32 [input.span] output;
+  parallel p by 1 : block {
+    parallel g by 1 : group-4 {
+      parallel {x, y} by [4, 4] : thread {
+        s32 idx = x * 4 + y;
+        output.at(idx) = input.at(idx);
+      }
+    }
+  }
+  return output;
+}
+
+// CHECK: error: The group-4 thread dimension must equal 128 (the full warpgroup) for SM_90A.

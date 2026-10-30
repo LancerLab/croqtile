@@ -18,17 +18,18 @@ For a **hands-on tutorial**, see the [Croqtile Tutorial](https://codes1gn.github
 ### Compiler Internals
 
 3. [Compilation Passes](compilation-passes.md) -- pass pipeline (SEMA -> CODEGEN), debugging with `-pa` and `-sa`
-4. [Value Numbering](value-numbering.md) -- shape inference foundation, simplification, scope rules
-5. [Memory Reuse](memory-reuse.md) -- automatic buffer lifetime analysis, static/dynamic reuse, alignment
-6. [DMA Resource Allocation](dma-resource-allocation.md) -- liveness-driven allocation of DMA futures and events, interval coloring, HeapSimulator
-7. [Parallel Index Codegen](parallel-index-codegen.md) -- virtual thread/group index mapping (`__choreo_v*`), enforced-level tracking
+4. [Pass Functionality Reference](pass-functionality.md) -- detailed pass behavior, starting with parallel-by filling
+5. [Value Numbering](value-numbering.md) -- shape inference foundation, simplification, scope rules
+6. [Memory Reuse](memory-reuse.md) -- automatic buffer lifetime analysis, static/dynamic reuse, alignment
+7. [DMA Resource Allocation](dma-resource-allocation.md) -- liveness-driven allocation of DMA futures and events, interval coloring, HeapSimulator
+8. [Parallel Index Codegen](parallel-index-codegen.md) -- virtual thread/group index mapping (`__choreo_v*`), enforced-level tracking
 
 ### Extending the Compiler
 
-8. [Developing a Target](developing-a-target.md) -- adding a new compilation backend, codegen visitor, target registration
-9. [Lit Test Runner](lit-test-runner.md) -- `lit.sh` directives, `%` substitutions, hooks, `include_dir`, per-target configs
+9. [Developing a Target](developing-a-target.md) -- adding a new compilation backend, codegen visitor, target registration
+10. [Lit Test Runner](lit-test-runner.md) -- `lit.sh` directives, `%` substitutions, hooks, `include_dir`, per-target configs
 
 ### Target-Specific References
 
-10. [Target-Specific Calls](target/calls.md) -- calling conventions for specific backends (e.g., `extern "C"` for Factor)
-11. [Target Environment Setup](target/env_setting_up.md) -- target SDK and hardware configuration
+11. [Target-Specific Calls](target/calls.md) -- calling conventions for specific backends (e.g., `extern "C"` for Factor)
+12. [Target Environment Setup](target/env_setting_up.md) -- target SDK and hardware configuration

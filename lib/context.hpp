@@ -780,8 +780,12 @@ public:
     return GetTarget().GetMemAlignmentByte(sto, GetArch());
   }
 
-  size_t GetMinGroupDim() const {
-    return GetTarget().GetMinGroupDim(GetArch());
+  size_t GetLevelWidth(ParallelLevel pl) const {
+    return GetTarget().GetLevelWidth(pl, GetArch());
+  }
+
+  size_t GetMaxLevelWidth(ParallelLevel pl) const {
+    return GetTarget().GetMaxLevelWidth(pl, GetArch());
   }
 
   size_t GetMaxParallelByCount(ParallelLevel pl) const {

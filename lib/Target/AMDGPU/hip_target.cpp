@@ -82,7 +82,6 @@ public:
     return 0;
   }
 
-  size_t GetMinGroupDim(const ArchId&) const override { return 32; }
   size_t GetMaxThreadsPerBlock(const ArchId&) const override { return 1024; }
 
   size_t GetMemAlignmentByte(const Storage& sto, const ArchId&) const override {

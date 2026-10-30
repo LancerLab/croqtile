@@ -1,0 +1,18 @@
+// RUN: not choreo -es -t cute -arch=sm_90a %s -o /dev/null 2>&1 | FileCheck %s
+
+// A group-4 is a 128-thread warpgroup; a partial count such as 111 is invalid
+// because it cannot form four full warps (and WGMMA needs all 128 threads).
+
+__co__ auto foo(s32 [128] input) {
+  s32 [input.span] output;
+  parallel p by 1 : block {
+    parallel g by 1 : group-4 {
+      parallel t by 111 : thread {
+        output.at(t) = input.at(t);
+      }
+    }
+  }
+  return output;
+}
+
+// CHECK: error: The group-4 thread dimension must equal 128 (the full warpgroup) for SM_90A.

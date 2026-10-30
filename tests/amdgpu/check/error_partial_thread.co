@@ -1,0 +1,18 @@
+// RUN: not choreo -es -t hip -arch=gfx1030 %s 2>&1 | FileCheck %s
+
+// HIP has no per-lane masking for partial groups yet, so a thread level
+// smaller than the wavefront is rejected instead of launching unmasked lanes.
+
+__co__ auto foo(s32 [64] input) {
+  s32 [input.span] output;
+  parallel p by 1 : block {
+    parallel g by 1 : group {
+      parallel t by 16 : thread {
+        output.at(t) = input.at(t);
+      }
+    }
+  }
+  return output;
+}
+
+// CHECK: error:{{.*}}partial thread levels are not supported yet

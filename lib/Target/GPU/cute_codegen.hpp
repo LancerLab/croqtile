@@ -747,7 +747,7 @@ private:
     auto ni = VIInt(n);
     if (!mi || !ni)
       choreo_unreachable("expect m and n of mma to be numeric value!");
-    return mi.value() * ni.value() / CCtx().GetMinGroupDim();
+    return mi.value() * ni.value() / CCtx().GetLevelWidth(ParallelLevel::GROUP);
   }
 
   void UseUint32Reg(bool& use_uint32, size_t& reg_num, BaseType bt) {

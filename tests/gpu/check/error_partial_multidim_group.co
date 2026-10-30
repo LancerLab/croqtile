@@ -1,0 +1,20 @@
+// RUN: not choreo -es -t cute -arch=sm_86 %s -o /dev/null 2>&1 | FileCheck %s
+
+// Partial groups are only supported for one-dimensional thread levels; the
+// per-axis decomposition of a multi-dimensional level assumes it fills the
+// group, so a smaller active total must be rejected.
+
+__co__ auto foo(s32 [64] input) {
+  s32 [input.span] output;
+  parallel p by 1 : block {
+    parallel g by 4 : group {
+      parallel {x, y} by [4, 4] : thread {
+        s32 idx = g * 16 + x * 4 + y;
+        output.at(idx) = input.at(idx);
+      }
+    }
+  }
+  return output;
+}
+
+// CHECK: error: A multi-dimensional thread level must equal the full 32-lane group width for SM_86.

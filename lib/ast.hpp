@@ -2117,6 +2117,12 @@ private:
   ParallelLevel max_lvl = ParallelLevel::NONE;
   bool is_outer = false; // if it is the outer-most pb
   bool enforced = false;
+  // Physical width this level occupies for index decomposition and launch
+  // dimensions, distinct from the declared (active) bound. 0 means virtual
+  // (the level adds no hardware padding). For GROUP/GROUPx4 this is the
+  // target's group width; for THREAD it is the lane width of the enclosing
+  // physical group.
+  size_t allocated_width = 0;
   ptr<Expr> stream_expr = nullptr;
   bool device_entry = false;
   std::string device_target_name;
@@ -2167,6 +2173,10 @@ public:
 
   void SetEnforced(bool e = true) { enforced = e; }
   bool IsEnforced() const { return enforced; }
+
+  void SetAllocatedWidth(size_t w) { allocated_width = w; }
+  size_t GetAllocatedWidth() const { return allocated_width; }
+  bool HasAllocatedWidth() const { return allocated_width > 0; }
 
   bool IsAsync() const { return async; }
   void SetAsync(bool a) { async = a; }
@@ -2272,6 +2282,7 @@ public:
     pb->SetMaxLevel(GetMaxLevel());
     pb->SetOuter(IsOuter());
     pb->SetEnforced(IsEnforced());
+    pb->SetAllocatedWidth(GetAllocatedWidth());
     if (stream_expr) pb->SetStream(CloneP(stream_expr));
     pb->SetDeviceEntry(IsDeviceEntry());
     if (HasDeviceTarget()) pb->SetDeviceTargetName(DeviceTargetName());
@@ -4616,7 +4627,7 @@ struct DeviceFunctionDecl final : public Node,
     DeviceTemplateParam(const std::string& name = "", Kind k = UNKNOWN,
                         const std::string& type = "",
                         const std::string& def = "")
-        : kind(k), param_name(name), type_name(type), default_value(def){};
+        : kind(k), param_name(name), type_name(type), default_value(def) {};
   };
   std::vector<DeviceTemplateParam> template_params;
   bool IsTemplated() const { return !template_params.empty(); }

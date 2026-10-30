@@ -69,7 +69,8 @@ The parallel variables in an i-tuple are orthogonal -- each one independently in
 
 ## Parallel Level Annotations
 
-Parallel levels can be annotated with `: block`, `: group`, or `: thread` to explicitly bind them to hardware hierarchy levels:
+Parallel levels can be annotated with `: block`, `: group-4`, `: group`, or
+`: thread` to bind them to hardware hierarchy levels:
 
 ```choreo
 parallel p by 6 : block {
@@ -78,7 +79,29 @@ parallel p by 6 : block {
 parallel r by 8 : group { ... }
 ```
 
-These annotations guide the compiler's mapping to the target hardware's parallel hierarchy. Without annotations, the compiler applies default mapping rules.
+The number after `by` is the **count** -- how many units exist at that level.
+It is not the lane width: on NVIDIA GPUs a `group` is one 32-lane warp and a
+`group-4` is one 128-lane warpgroup (four warps), regardless of the count.
+
+Usage rules on the CUDA target:
+
+- `group-4` is available only on architectures with warpgroup-matrix (WGMMA)
+  support, and requires the inner thread count to be exactly 128 (four full
+  warps). It is intended for warpgroup-level work such as WGMMA.
+- An explicit `group` cannot be nested inside an explicit `group-4`; use one
+  or the other.
+- A `group`'s thread count may be at most 32. A smaller one-dimensional count
+  is a partial warp: the launch still allocates 32 lanes and the extra lanes
+  are masked, so partial groups are only useful for non-collective code.
+- A multi-dimensional thread count must fill the group (32, or 128 under
+  `group-4`).
+- A bare `parallel by N` has no explicit group and runs exactly `N` threads.
+- Other targets may impose different constraints (for example, a wavefront
+  backend requires a full wavefront).
+
+These annotations guide the compiler's mapping to the target hardware's
+parallel hierarchy. Without annotations, the compiler applies default mapping
+rules.
 
 *(Reference: `tests/norm/pb_norm_group.co`)*
 

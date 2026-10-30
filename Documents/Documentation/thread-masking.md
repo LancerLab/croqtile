@@ -84,6 +84,32 @@ In the code outside `parallel q by 2`, only the thread with `q == 0` executes. T
 
 *(Reference: `tests/check/illegal_inthreads.co`, `tests/gpu/check/active_threads_basic.co`)*
 
+## Partial Groups
+
+A one-dimensional `thread` level with a count below its group's lane width is a
+partial group. The launch still allocates the full width (32 lanes for a
+`group`), and only the lanes below the declared count are active:
+
+```choreo
+parallel g by 2 : group {
+  parallel t by 16 : thread {
+    // 16 active lanes per group; lanes 16..31 are masked
+  }
+}
+```
+
+Two restrictions apply:
+
+- Multi-dimensional thread counts must fill the group; a partial multi-dimensional
+  level is rejected.
+- A `group-4` must always be the full 128-thread warpgroup. A partial warpgroup
+  is rejected because warpgroup operations (WGMMA) require all 128 threads.
+
+Partial groups are for scalar, elementwise, and per-lane work. Warp-collective
+operations (MMA, shuffles, barriers that require a full warp) need a full warp;
+warp-role specialization inside a full warpgroup is expressed with `inthreads`
+(including `.async`), not by shrinking the thread count.
+
 ## Operation Levels
 
 Implicit masking also determines the level of an effectful operation. A DMA

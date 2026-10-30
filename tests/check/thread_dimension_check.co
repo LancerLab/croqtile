@@ -1,8 +1,9 @@
 // RUN: choreo %s -t cute -arch=sm_90a 2>&1 | FileCheck %s
 
 // Test that total thread dimension (product of all dimensions) is checked,
-// not just the leading dimension. The total must be a multiple of 32 for 'group'
-// and a multiple of 128 for 'group-4'.
+// not just the leading dimension. A multi-dimensional thread level must span
+// the full group width (32 for 'group', 128 for 'group-4'); partial groups are
+// only supported for one-dimensional thread levels.
 
 __co__ void test_valid_8x4() {
   parallel by 1 : block {
@@ -34,26 +35,26 @@ __co__ void test_valid_2x16() {
   }
 }
 
-__co__ void test_invalid_8x3() {
+__co__ void test_invalid_8x5() {
   parallel by 1 : block {
     parallel by 1 : group {
-      parallel {x, y} by [8, 3] : thread {
-        // 8 * 3 = 24, should be invalid (not multiple of 32)
+      parallel {x, y} by [8, 5] : thread {
+        // 8 * 5 = 40, does not fill the 32-lane group
       }
     }
   }
 }
 
-__co__ void test_invalid_4x7() {
+__co__ void test_invalid_4x9() {
   parallel by 1 : block {
     parallel by 1 : group {
-      parallel {x, y} by [4, 7] : thread {
-        // 4 * 7 = 28, should be invalid (not multiple of 32)
+      parallel {x, y} by [4, 9] : thread {
+        // 4 * 9 = 36, does not fill the 32-lane group
       }
     }
   }
 }
 
-// CHECK: error: The total thread dimension must be a multiple of 32 when 'group' exists for SM_90A.
-// CHECK: error: The total thread dimension must be a multiple of 32 when 'group' exists for SM_90A.
+// CHECK: error: A multi-dimensional thread level must equal the full 32-lane group width for SM_90A.
+// CHECK: error: A multi-dimensional thread level must equal the full 32-lane group width for SM_90A.
 

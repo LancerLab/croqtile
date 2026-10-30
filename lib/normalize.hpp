@@ -1342,6 +1342,13 @@ public:
     new_pb->SetOuter(false);
     new_pb->SetLevel(pl);
     new_pb->SetEnforced(false);
+    new_pb->SetAllocatedWidth(
+        pl == ParallelLevel::THREAD &&
+                (pb.GetLevel() == ParallelLevel::GROUP ||
+                 pb.GetLevel() == ParallelLevel::GROUPx4) &&
+                pb.IsEnforced()
+            ? CCtx().GetLevelWidth(pb.GetLevel())
+            : 0);
     pb.stmts = AST::Make<AST::MultiNodes>(pb.LOC(), new_pb);
 
     VST_DEBUG(pb.InlinePrint(dbgs()); dbgs() << "\n   +-";
@@ -1358,6 +1365,13 @@ public:
     auto new_pb = AST::MakeSimpleParallelBy(pb.LOC(), nullptr, ub);
     new_pb->SetLevel(pl);
     new_pb->SetEnforced(false);
+    new_pb->SetAllocatedWidth(
+        pl == ParallelLevel::THREAD &&
+                (pb.GetLevel() == ParallelLevel::GROUP ||
+                 pb.GetLevel() == ParallelLevel::GROUPx4) &&
+                pb.IsEnforced()
+            ? CCtx().GetLevelWidth(pb.GetLevel())
+            : 0);
     pb.stmts->Append(new_pb);
 
     VST_DEBUG(pb.InlinePrint(dbgs()));
@@ -1376,6 +1390,13 @@ public:
         pb.LOC(), AST::Make<AST::MultiNodes>(pb.LOC(), lpb), ub);
     new_pb->SetLevel(pl);
     new_pb->SetEnforced(false);
+    new_pb->SetAllocatedWidth(
+        pl == ParallelLevel::THREAD &&
+                (pb.GetLevel() == ParallelLevel::GROUP ||
+                 pb.GetLevel() == ParallelLevel::GROUPx4) &&
+                pb.IsEnforced()
+            ? CCtx().GetLevelWidth(pb.GetLevel())
+            : 0);
     pb.stmts->PopBack();
     pb.stmts->Append(new_pb);
 
@@ -1394,6 +1415,7 @@ public:
     // pb is now the outer level
     pb.SetLevel(pl);
     pb.SetEnforced(false);
+    pb.SetAllocatedWidth(0);
     pb.SetStream(nullptr);
     pb.SetDeviceEntry(pl == ParallelLevel::BLOCK ||
                       pl == ParallelLevel::CLUSTER);
@@ -1556,6 +1578,27 @@ public:
     if (!ExplicitLevel(pb)) InferImplicitLevel(pb, eff_max);
 
     auto pl = pb->GetLevel();
+
+    // Record the fixed lane width separately from the declared count. 0 means
+    // virtual (an inserted placeholder) or adaptive (e.g. subthreads per
+    // group); in the adaptive case the launch uses the declared count.
+    if ((pl == ParallelLevel::GROUP || pl == ParallelLevel::GROUPx4) &&
+        pb->IsEnforced()) {
+      pb->SetAllocatedWidth(CCtx().GetLevelWidth(pl));
+    } else if (pl == ParallelLevel::THREAD && pb->SubPVCount() == 1) {
+      // Only user-written levels exist at this point, so the direct parent is
+      // the user's group / group-4 when one was written.
+      auto* parent = pb_tree.GetParent(pb);
+      if (parent && parent->IsEnforced() &&
+          (parent->GetLevel() == ParallelLevel::GROUP ||
+           parent->GetLevel() == ParallelLevel::GROUPx4))
+        pb->SetAllocatedWidth(CCtx().GetLevelWidth(parent->GetLevel()));
+      else
+        pb->SetAllocatedWidth(0);
+    } else {
+      pb->SetAllocatedWidth(0);
+    }
+
     if (pl == ParallelLevel::BLOCK || pl == ParallelLevel::CLUSTER) {
       auto parent_level = pb_tree.IsRoot(pb)
                               ? ParallelLevel::SEQ
@@ -1846,12 +1889,15 @@ public:
         FillPB(pb, LastInner, ParallelLevel::GROUP);
     } break;
     case ParallelLevel::GROUPx4: {
-      FillPB(pb, AppendInner, ParallelLevel::THREAD,
-             CCtx().GetMinGroupDim() * 4);
+      // Materialize the thread count from the fixed width (or one when the
+      // group-4 width is adaptive/unavailable).
+      size_t threads = CCtx().GetLevelWidth(ParallelLevel::GROUPx4);
+      FillPB(pb, AppendInner, ParallelLevel::THREAD, threads ? threads : 1);
       if (support_group) FillPB(pb, LastInner, ParallelLevel::GROUP);
     } break;
     case ParallelLevel::GROUP: {
-      FillPB(pb, AppendInner, ParallelLevel::THREAD, CCtx().GetMinGroupDim());
+      size_t threads = CCtx().GetLevelWidth(ParallelLevel::GROUP);
+      FillPB(pb, AppendInner, ParallelLevel::THREAD, threads ? threads : 1);
     } break;
     case ParallelLevel::THREAD: break;
     default:

@@ -11,11 +11,11 @@ __co__ void valid_thread_only() {
   }
 }
 
-// Valid: group 4, thread 256 => 4 * 256 = 1024.
+// Valid: group 32, thread 32 => 32 * 32 = 1024.
 __co__ void valid_group_thread() {
   parallel by 1 : block {
-    parallel by 4 : group {
-      parallel by 256 : thread {
+    parallel by 32 : group {
+      parallel by 32 : thread {
       }
     }
   }
@@ -29,12 +29,11 @@ __co__ void invalid_thread_only() {
   }
 }
 
-// Invalid: group 2, thread 512 => 2 * 512 = 1024 is fine -- but
-// group 4, thread 512 => 4 * 512 = 2048 which exceeds 1024.
+// Invalid: group 64, one active lane each => 64 * 32 allocated = 2048 > 1024.
 __co__ void invalid_group_thread() {
   parallel by 1 : block {
-    parallel by 4 : group {
-      parallel by 512 : thread {
+    parallel by 64 : group {
+      parallel by 1 : thread {
       }
     }
   }

@@ -7,7 +7,21 @@
 
 namespace Choreo {
 
-class GPUTarget : public Target {};
+class GPUTarget : public Target {
+public:
+  // GROUP is a fixed warp/wavefront; GROUPx4 (when present) is four of them.
+  size_t GetLevelWidth(ParallelLevel pl, const ArchId& arch) const override {
+    for (auto level : GetParallelLevels(arch))
+      if (level == pl) {
+        switch (pl) {
+        case ParallelLevel::GROUP: return 32;    // warp / wavefront
+        case ParallelLevel::GROUPx4: return 128; // four warps
+        default: return 0;
+        }
+      }
+    return 0;
+  }
+};
 
 // Common base for NVIDIA GPU targets (sm_70+). Provides the shared
 // architecture table, memory capacity/alignment tables, feature set,
@@ -89,7 +103,6 @@ public:
     return 0;
   }
 
-  size_t GetMinGroupDim(const ArchId&) const override { return 32; }
   // CUDA constraint: all SM70+ architectures allow at most 1024 threads per
   // CTA.  The GPU adaptor checks the product of thread x group x group-4
   // dimensions against this value.
