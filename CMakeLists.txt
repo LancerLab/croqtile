@@ -579,20 +579,20 @@ set(EXTERN_LIBS
   stdc++fs
 )
 
+# The compiler never calls the CUDA/HIP runtime itself: device probing and
+# generated programs go through nvcc/hipcc. Keep the lookup as a diagnostic
+# only; do not link these runtimes into choreo/copp. Release packages link
+# statically, and a shared runtime object would make that link impossible.
 if(ENABLE_CUDA)
   find_library(CUDART_LIB cudart HINTS ${_cuda_root}/lib64 ${_cuda_root}/targets/x86_64-linux/lib)
-  if(CUDART_LIB)
-    list(APPEND EXTERN_LIBS ${CUDART_LIB})
-  else()
-    message(WARNING "CUDA runtime library (libcudart) not found. Auto-detection may not work.")
+  if(NOT CUDART_LIB)
+    message(WARNING "CUDA runtime library (libcudart) not found.")
   endif()
 endif()
 
 if(ENABLE_HIP)
   find_library(AMDHIP64_LIB amdhip64 HINTS ${_rocm_root}/lib ${_rocm_root}/lib64)
-  if(AMDHIP64_LIB)
-    list(APPEND EXTERN_LIBS ${AMDHIP64_LIB})
-  else()
+  if(NOT AMDHIP64_LIB)
     message(WARNING "HIP runtime library (libamdhip64) not found.")
   endif()
 endif()
