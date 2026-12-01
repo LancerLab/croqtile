@@ -112,6 +112,24 @@ static Parser::symbol_type yylex(Scanner &scanner) {
   return scanner.get_next_token();
 }
 
+// The explicit-length vector syntax addresses a scalar element and
+// vectorizes the trailing coordinate. Internally this is represented with
+// the existing vector-index DataAccess form so the target memory planners
+// and their legacy compatibility path are shared.
+static AST::ptr<AST::DataAccess>
+VectorizeLastCoordinate(AST::ptr<AST::DataAccess> access,
+                        AST::ptr<AST::Expr> width, const location &loc) {
+  if (!access || !access->indices || access->indices->Count() == 0)
+    return access;
+  auto last = access->indices->Count() - 1;
+  auto base = cast<AST::Expr>(access->indices->ValueAt(last));
+  auto lane = AST::Make<AST::VectorIndex>(loc, width);
+  auto lane_expr = AST::Make<AST::Expr>(loc, lane);
+  auto indexed = AST::Make<AST::Expr>(loc, "+", base, lane_expr);
+  access->indices->SetValueAt(last, indexed);
+  return access;
+}
+
 // The flag is used to disambiguate syntax sugar:
 //
 //   a {(0), (1), 3} represents { a(0), a(1), 3 }
@@ -2724,11 +2742,31 @@ vec_load_expr
     : VEC LOAD LPAREN data_element RPAREN {
         auto load = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Load, $4);
+        load->SetLengthKind(pctx.LegacyVecSyntax()
+                                ? VectorLengthKind::LegacyInferred
+                                : VectorLengthKind::Inferred);
         $$ = AST::Make<AST::Expr>(@1, load);
       }
     | VEC LOAD LPAREN data_element COMMA s_expr COMMA s_expr RPAREN {
         auto load = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Load, $4, nullptr, $6, $8);
+        load->SetLengthKind(pctx.LegacyVecSyntax()
+                                ? VectorLengthKind::LegacyInferred
+                                : VectorLengthKind::Inferred);
+        $$ = AST::Make<AST::Expr>(@1, load);
+      }
+    | VEC LOAD LT vector_width_expr GT LPAREN data_element RPAREN {
+        auto access = VectorizeLastCoordinate($7, $4, @1);
+        auto load = AST::Make<AST::VectorMemory>(
+            @1, AST::VectorMemory::Kind::Load, access);
+        load->SetLengthKind(VectorLengthKind::Explicit);
+        $$ = AST::Make<AST::Expr>(@1, load);
+      }
+    | VEC LOAD LT vector_width_expr GT LPAREN data_element COMMA s_expr COMMA s_expr RPAREN {
+        auto access = VectorizeLastCoordinate($7, $4, @1);
+        auto load = AST::Make<AST::VectorMemory>(
+            @1, AST::VectorMemory::Kind::Load, access, nullptr, $9, $11);
+        load->SetLengthKind(VectorLengthKind::Explicit);
         $$ = AST::Make<AST::Expr>(@1, load);
       }
     ;
@@ -2771,12 +2809,34 @@ vec_load_assignment
 
 vec_store_stmt
     : VEC STORE LPAREN data_element COMMA s_expr RPAREN {
-        $$ = AST::Make<AST::VectorMemory>(
+        auto store = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Store, $4, $6);
+        store->SetLengthKind(pctx.LegacyVecSyntax()
+                                 ? VectorLengthKind::LegacyInferred
+                                 : VectorLengthKind::Inferred);
+        $$ = store;
       }
     | VEC STORE LPAREN data_element COMMA s_expr COMMA s_expr RPAREN {
-        $$ = AST::Make<AST::VectorMemory>(
+        auto store = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Store, $4, $6, $8);
+        store->SetLengthKind(pctx.LegacyVecSyntax()
+                                 ? VectorLengthKind::LegacyInferred
+                                 : VectorLengthKind::Inferred);
+        $$ = store;
+      }
+    | VEC STORE LT vector_width_expr GT LPAREN data_element COMMA s_expr RPAREN {
+        auto access = VectorizeLastCoordinate($7, $4, @1);
+        auto store = AST::Make<AST::VectorMemory>(
+            @1, AST::VectorMemory::Kind::Store, access, $9);
+        store->SetLengthKind(VectorLengthKind::Explicit);
+        $$ = store;
+      }
+    | VEC STORE LT vector_width_expr GT LPAREN data_element COMMA s_expr COMMA s_expr RPAREN {
+        auto access = VectorizeLastCoordinate($7, $4, @1);
+        auto store = AST::Make<AST::VectorMemory>(
+            @1, AST::VectorMemory::Kind::Store, access, $9, $11);
+        store->SetLengthKind(VectorLengthKind::Explicit);
+        $$ = store;
       }
     | VEC STORE data_element COMMA s_expr {
         if (!pctx.LegacyVecSyntax()) {

@@ -17,6 +17,7 @@ private:
 
   AttributeDeriver mutables{this, "mutables"};
   AttributeDeriver diverges{this, "diverges"};
+  AttributeDeriver vector_units{this, "vector-units"};
   std::vector<ptr<AST::DeviceFunctionDecl>> device_functions;
 
 private:
@@ -45,8 +46,8 @@ private:
   std::unordered_map<std::string, int64_t> integer_constants;
   std::optional<int64_t> IntegerConstant(const ptr<AST::Node>&);
   void RecordIntegerConstant(const std::string&, std::optional<int64_t>);
-  std::unordered_map<std::string, std::string> vector_patterns;
   std::unordered_set<std::string> mma_fragment_symbols;
+  std::unordered_set<const AST::DataAccess*> vector_memory_addresses;
 
   // Intrinsic passthrough: prefixes registered via __pragma_croq_intrinsic
   // are stored in CCtx() and checked via CCtx().MatchIntrinsicPrefix().

@@ -36,6 +36,10 @@ public:
     if (debug) dbgs() << "[" << name << "] added expr: " << STR(n) << ".\n";
   }
 
+  void Remove(const std::string& sym) { symbols.erase(sym); }
+
+  const std::unordered_set<std::string>& GetSymbols() const { return symbols; }
+
   void Insert(AST::Node& n) {
     Add(n);
     if (auto pname = AST::GetName(n)) Add(vws->InScopeName(*pname));
@@ -59,7 +63,8 @@ public:
     else if (auto sl = dyn_cast<AST::Select>(n))
       return nodes.count(sl.get());
     else if (auto vi = dyn_cast<AST::VectorIndex>(n)) {
-      bool result = Contains(vi->LaneCountExpr());
+      bool result = nodes.count(vi.get());
+      result |= Contains(vi->LaneCountExpr());
       result |= Contains(vi->Start());
       result |= Contains(vi->Stride());
       return result;

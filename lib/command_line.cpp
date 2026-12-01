@@ -36,7 +36,8 @@ Option<std::string> device_namespace(
     "--device-namespace=<namespace>", true);
 Option<std::string>
     vec_syntax(OptionKind::User, "-fvec-syntax", "", "legacy",
-               "Select explicit vector load/store syntax mode (legacy|call).",
+               "Select explicit vector syntax mode (legacy|call). In call mode "
+               "N may be explicit or inferred from vector operands.",
                "-fvec-syntax=<legacy|call>");
 
 Option<std::string>

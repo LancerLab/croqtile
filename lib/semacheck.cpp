@@ -2,6 +2,7 @@
 #include "interval.hpp"
 #include "target_utils.hpp"
 #include "types.hpp"
+#include "vector_pattern.hpp"
 
 using namespace Choreo;
 
@@ -233,31 +234,7 @@ bool SemaChecker::CheckExplicitVectorType(
   auto support = CCtx().GetTarget().GetExplicitVectorTypeSupport(
       CCtx().GetArch(), role, element_type, lane_count, payload_element_type);
   if (support_out) *support_out = support;
-  node.AddNote("explicit_vector_role", ExplicitVectorRoleName(role));
-  node.AddNote("explicit_vector_legal", support.legal ? "true" : "false");
-  node.AddNote("explicit_vector_element_type", STR(element_type));
-  node.AddNote("explicit_vector_lanes", std::to_string(lane_count));
-  node.AddNote("explicit_vector_reason", support.reason);
-  if (support.legal) {
-    node.AddNote("explicit_vector_type_checked", "true");
-    if (!support.width_class.empty())
-      node.AddNote("explicit_vector_width_class", support.width_class);
-    node.AddNote("explicit_vector_logical_bytes",
-                 std::to_string(support.logical_bytes));
-    node.AddNote("explicit_vector_physical_lanes",
-                 std::to_string(support.physical_elements));
-    node.AddNote("explicit_vector_registers",
-                 std::to_string(support.vector_register_count));
-    if (support.offset_chunks)
-      node.AddNote("explicit_vector_offset_chunks",
-                   std::to_string(support.offset_chunks));
-    if (role == ExplicitVectorRole::LogicalAddressIndex) {
-      node.AddNote("explicit_vector_index_materialization",
-                   support.materializable_as_one_vector ? "ordinary"
-                                                        : "chunked");
-    }
-    return true;
-  }
+  if (support.legal) return true;
 
   const auto target_name = CCtx().GetTarget().Name();
   const auto arch = CCtx().GetArch();
@@ -308,18 +285,7 @@ bool SemaChecker::CheckExplicitVectorType(
 }
 
 bool SemaChecker::IsLogicalAddressIndex(const ptr<AST::Node>& node) const {
-  if (!node || !isa<VectorType>(NodeType(*node))) return false;
-  if (auto vi = dyn_cast<AST::VectorIndex>(node)) {
-    if (vi->IsSplat()) return false;
-    if (!vi->HasAffineArgs()) return true;
-    return node->HasNote("vector_pattern") &&
-           node->GetNote("vector_pattern") == "unit";
-  }
-  if (auto expr = dyn_cast<AST::Expr>(node)) {
-    if (auto ref = expr->GetReference()) return IsLogicalAddressIndex(ref);
-  }
-  return node->HasNote("vector_pattern") &&
-         node->GetNote("vector_pattern") == "unit";
+  return node && IsLogicalVectorIndex(node.get());
 }
 
 static int64_t GetForeachStaticExtent(const AST::ForeachBlock& fe) {
@@ -335,6 +301,8 @@ static int64_t GetForeachStaticExtent(const AST::ForeachBlock& fe) {
 }
 
 bool SemaChecker::BeforeVisitImpl(AST::Node& n) {
+  if (isa<AST::Program>(&n))
+    if (auto* vector = CCtx().Vector()) vector->ClearExplicitOperands();
   if (isa<AST::ChoreoFunction>(&n)) {
     pending_async.clear();
     waited_async.clear();
@@ -630,25 +598,30 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
                                     payload_element_type, lane_count,
                                     payload_element_type, &payload_support);
 
-  auto record_support = [&](const std::string& prefix, BaseType element_type,
-                            size_t lanes,
-                            const ExplicitVectorTypeSupport& support) {
-    const auto key = [&](const char* suffix) {
-      return "explicit_vector_" + prefix + "_" + suffix;
-    };
-    n.AddNote(key("element_type"), STR(element_type));
-    n.AddNote(key("lanes"), std::to_string(lanes));
-    n.AddNote(key("legal"), support.legal ? "true" : "false");
-    n.AddNote(key("materializable"),
-              support.materializable_as_one_vector ? "true" : "false");
-    n.AddNote(key("logical_bytes"), std::to_string(support.logical_bytes));
-    n.AddNote(key("physical_lanes"), std::to_string(support.physical_elements));
-    n.AddNote(key("registers"), std::to_string(support.vector_register_count));
-    n.AddNote(key("width_class"), support.width_class);
-    n.AddNote(key("reason"), support.reason);
-    n.AddNote(key("offset_chunks"), std::to_string(support.offset_chunks));
+  auto record_support = [&](const std::string& prefix, ExplicitVectorRole role,
+                            BaseType element_type, size_t lanes,
+                            const ExplicitVectorTypeSupport& support,
+                            const std::string& kind = {}) {
+    ExplicitVectorOperandFacts facts;
+    facts.present = true;
+    facts.legal = support.legal;
+    facts.materializable_as_one_vector = support.materializable_as_one_vector;
+    facts.type_checked = support.legal;
+    facts.lanes = lanes;
+    facts.logical_bytes = support.logical_bytes;
+    facts.physical_elements = support.physical_elements;
+    facts.vector_register_count = support.vector_register_count;
+    facts.offset_chunks = support.offset_chunks;
+    if (prefix == "index") facts.role = ExplicitVectorRoleName(role);
+    facts.kind = kind;
+    facts.element_type = STR(element_type);
+    facts.width_class = support.width_class;
+    facts.reason = support.reason;
+    if (auto* vector = CCtx().Vector())
+      vector->SetExplicitOperand(n, prefix, facts);
   };
-  record_support("payload", payload_element_type, lane_count, payload_support);
+  record_support("payload", ExplicitVectorRole::DataValue, payload_element_type,
+                 lane_count, payload_support);
 
   for (const auto& index : n.Address()->GetIndices()) {
     auto vty = dyn_cast<VectorType>(NodeType(*index));
@@ -661,11 +634,8 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
         CheckExplicitVectorType(*index, role, vty->ElemType(), vty->ElemCount(),
                                 payload_element_type, &index_support);
     ok = index_ok && ok;
-    record_support("index", vty->ElemType(), vty->ElemCount(), index_support);
-    n.AddNote("explicit_vector_index_role", ExplicitVectorRoleName(role));
-    n.AddNote("explicit_vector_index_materialization",
-              index_support.materializable_as_one_vector ? "ordinary"
-                                                         : "chunked");
+    record_support("index", role, vty->ElemType(), vty->ElemCount(),
+                   index_support);
   }
 
   auto check_data = [&](const ptr<AST::Node>& value) {
@@ -681,7 +651,8 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
     // The payload fact describes the memory operation, while this fact
     // describes the actual vector operand. Keep both available for the
     // planner/report without adding a second diagnostic for one failure.
-    record_support("value", vty->ElemType(), vty->ElemCount(), value_support);
+    record_support("value", ExplicitVectorRole::DataValue, vty->ElemType(),
+                   vty->ElemCount(), value_support);
     return value_ok;
   };
 
@@ -693,18 +664,30 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
           *n.Mask(), ExplicitVectorRole::Predicate, mask_vty->ElemType(),
           mask_vty->ElemCount(), payload_element_type, &mask_support);
       ok = mask_ok && ok;
-      record_support("predicate", mask_vty->ElemType(), mask_vty->ElemCount(),
-                     mask_support);
-      n.AddNote("explicit_vector_predicate_kind", "vector");
+      record_support("predicate", ExplicitVectorRole::Predicate,
+                     mask_vty->ElemType(), mask_vty->ElemCount(), mask_support,
+                     "vector");
     } else {
-      n.AddNote("explicit_vector_predicate_kind", "scalar");
-      n.AddNote("explicit_vector_predicate_legal", "true");
-      n.AddNote("explicit_vector_predicate_lanes", std::to_string(lane_count));
+      ExplicitVectorOperandFacts facts;
+      facts.present = true;
+      facts.legal = true;
+      facts.type_checked = true;
+      facts.lanes = lane_count;
+      facts.kind = "scalar";
+      facts.element_type = STR(BaseType::BOOL);
+      if (auto* vector = CCtx().Vector())
+        vector->SetExplicitOperand(n, "predicate", facts);
     }
   } else {
-    n.AddNote("explicit_vector_predicate_kind", "none");
-    n.AddNote("explicit_vector_predicate_legal", "true");
-    n.AddNote("explicit_vector_predicate_lanes", std::to_string(lane_count));
+    ExplicitVectorOperandFacts facts;
+    facts.present = true;
+    facts.legal = true;
+    facts.type_checked = true;
+    facts.lanes = lane_count;
+    facts.kind = "none";
+    facts.element_type = STR(BaseType::BOOL);
+    if (auto* vector = CCtx().Vector())
+      vector->SetExplicitOperand(n, "predicate", facts);
   }
   if (n.IsLoad())
     ok = check_data(n.Other()) && ok;
@@ -736,10 +719,6 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
     }
   }
 
-  n.AddNote("explicit_vector_lanes", std::to_string(lane_count));
-  n.AddNote("explicit_vector_payload_element", STR(payload_element_type));
-  n.AddNote("explicit_vector_payload_bytes",
-            std::to_string(lane_count * SizeOf(payload_element_type)));
   return ok;
 }
 

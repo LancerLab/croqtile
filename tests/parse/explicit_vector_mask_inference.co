@@ -1,0 +1,13 @@
+// RUN: choreo -e %s | FileCheck %s
+// RUN: choreo -e -fvec-syntax=call %s | FileCheck %s
+
+__co__ void explicit_vector_mask_inference(f32 [64] input, f32 [64] output) {
+  parallel by 1 : thread {
+    mask = vec.iota<32> < 16;
+    inferred = vec.load(input.at(0), mask, 0.0f);
+    vec.store(output.at(0), inferred);
+  }
+}
+
+// CHECK: inferred =  VEC.LOAD input[0], mask, 0.000000f
+// CHECK: VEC.STORE output[0], inferred

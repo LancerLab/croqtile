@@ -9,6 +9,7 @@
 #include "loop_utils.hpp"
 #include "symtab.hpp"
 #include "types.hpp"
+#include "vector_pattern.hpp"
 #include <cstddef>
 
 namespace Choreo {
@@ -178,10 +179,13 @@ public:
           }
         }
         auto indice_ds = index_expr->GetDiversityShape();
-        if (indice_ds.Stride(1)) {
-          n.AddNote("VLDST"); // load/store
-        } else if (indice_ds.Divergent() || indice_ds.Stride()) {
-          n.AddNote("VGZST"); // getter/scatter
+        if (auto* vector = CCtx().Vector()) {
+          if (indice_ds.Stride(1)) {
+            vector->SetAccessStyle(n, VectorAccessStyle::Contiguous);
+          } else if ((indice_ds.Divergent() || indice_ds.Stride()) &&
+                     vector->GetAccessStyle(&n) == VectorAccessStyle::None) {
+            vector->SetAccessStyle(n, VectorAccessStyle::GatherScatter);
+          }
         }
       }
     }
@@ -218,7 +222,7 @@ public:
         // broadcast rhs to vector
         auto ecount = ElementCount(lhs_ty);
         auto etype = ElementType(lhs_ty);
-        rhs->AddNote("broadcast", std::to_string(ecount));
+        SetBroadcastLanes(*rhs, ecount);
         if (debug_visit)
           dbgs() << indent << "Expr: broadcast `" << STR(rhs)
                  << "`, type: " << PSTR(MakeVectorType(etype, ecount)) << "\n";
@@ -228,7 +232,7 @@ public:
         // broadcast lhs to vector
         auto ecount = ElementCount(rhs_ty);
         auto etype = ElementType(rhs_ty);
-        lhs->AddNote("broadcast", std::to_string(ecount));
+        SetBroadcastLanes(*lhs, ecount);
         if (debug_visit)
           dbgs() << indent << "Expr: broadcast `" << STR(lhs)
                  << "`, type:  " << PSTR(MakeVectorType(etype, ecount)) << "\n";
@@ -293,7 +297,7 @@ public:
       // uniform -> varying
       // e.g., a.at[i] = 0;
       else if (from_ds.Uniform() && to_ds.Varying()) {
-        from->AddNote("broadcast", std::to_string(cur_loop->GetVectorFactor()));
+        SetBroadcastLanes(*from, cur_loop->GetVectorFactor());
         n.SetType(to_ty);
       } else {
         // varying -> varying
@@ -324,8 +328,7 @@ public:
         // 2. if to is a vector type and from is a scalar type, there exist a
         // broadcast operation
         if (IsActualVectorType(to_ty) && !IsActualVectorType(from_ty)) {
-          from->AddNote("broadcast",
-                        std::to_string(cur_loop->GetVectorFactor()));
+          SetBroadcastLanes(*from, cur_loop->GetVectorFactor());
           if (debug_visit)
             dbgs() << indent << "Asgn: broadcast `" << STR(from)
                    << "`, type: " << PSTR(to_ty) << "\n";
@@ -347,8 +350,7 @@ public:
 
     ptr<Type> vty = nullptr;
     if (!IsActualVectorType(init_ty)) {
-      init_expr->AddNote("broadcast",
-                         std::to_string(cur_loop->GetVectorFactor()));
+      SetBroadcastLanes(*init_expr, cur_loop->GetVectorFactor());
       vty = MakeVectorType(init_ty->GetBaseType(), cur_loop->GetVectorFactor());
       if (debug_visit)
         dbgs() << indent << "Expr: "

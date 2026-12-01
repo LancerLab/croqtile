@@ -1286,6 +1286,46 @@ struct AddrType final : public Type, public TypeIDProvider<AddrType> {
   __UDT_TYPE_INFO__(Type, AddrType)
 };
 
+// Ephemeral reference to a vector-sized memory region. It is only valid as
+// the operand of an explicit vector memory operation and is never a storable
+// or passable value type.
+struct MemRefType final : public Type, public TypeIDProvider<MemRefType> {
+  ptr<Type> referent;
+  Storage storage = Storage::NONE;
+
+  explicit MemRefType(ptr<Type> referent, Storage storage = Storage::NONE)
+      : Type(BaseType::ADDR), referent(std::move(referent)), storage(storage) {}
+  const ptr<Type>& Referent() const { return referent; }
+  Storage GetStorage() const { return storage; }
+  size_t Dims() const override { return GetInvalidRank(); }
+  bool IsComplete() const override { return true; }
+  bool HasSufficientInfo() const override { return true; }
+  void Print(std::ostream& os) const override {
+    os << "memref<";
+    if (referent) referent->Print(os);
+    os << ">";
+  }
+  const std::string Name() const override { return "memref_type"; }
+  const ptr<Type> CloneImpl() const override {
+    return std::make_shared<MemRefType>(referent ? referent->Clone() : nullptr,
+                                        storage);
+  }
+  bool operator==(const Type& ty) const override {
+    auto other = dyn_cast<MemRefType>(&ty);
+    if (!other || storage != other->storage) return false;
+    if (!referent || !other->referent) return referent == other->referent;
+    return referent->operator==(*other->referent);
+  }
+  bool ApprxEqual(const Type& ty) const override {
+    auto other = dyn_cast<MemRefType>(&ty);
+    if (!other) return false;
+    if (!referent || !other->referent) return referent == other->referent;
+    return referent->ApprxEqual(*other->referent);
+  }
+
+  __UDT_TYPE_INFO__(Type, MemRefType)
+};
+
 struct StreamType final : public Type, public TypeIDProvider<StreamType> {
   explicit StreamType() : Type(BaseType::STREAM) {}
   size_t Dims() const override { return GetInvalidRank(); }
@@ -3113,6 +3153,11 @@ inline ValueList GenUninitValueList(size_t rank) {
 inline ptr<VoidType> MakeVoidType() { return std::make_shared<VoidType>(); }
 
 inline ptr<AddrType> MakeAddrType() { return std::make_shared<AddrType>(); }
+
+inline ptr<MemRefType> MakeMemRefType(ptr<Type> referent,
+                                      Storage storage = Storage::NONE) {
+  return std::make_shared<MemRefType>(std::move(referent), storage);
+}
 
 inline ptr<StreamType> MakeStreamType() {
   return std::make_shared<StreamType>();

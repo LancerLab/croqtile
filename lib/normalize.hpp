@@ -12,6 +12,7 @@
 #include "target_registry.hpp"
 #include "target_utils.hpp"
 #include "types.hpp"
+#include "vector_pattern.hpp"
 #include "visitor.hpp"
 
 namespace Choreo {
@@ -467,10 +468,7 @@ private:
       ce->SetTo(to);
     }
     // Broadcast the converted scalar, never the input of a scalar cast.
-    if (to_cast->HasNote("broadcast")) {
-      ce->AddNote("broadcast", to_cast->GetNote("broadcast"));
-      to_cast->DelNote("broadcast");
-    }
+    MoveBroadcastLanes(*to_cast, *ce);
     return ce;
   }
 
@@ -692,7 +690,7 @@ public:
         factor = cast;
       }
       if (auto vty = dyn_cast<VectorType>(n.GetType()))
-        factor->AddNote("broadcast", std::to_string(vty->ElemCount()));
+        SetBroadcastLanes(*factor, vty->ElemCount());
       n.SetL(factor);
       n.SetForm(AST::Expr::Binary);
       n.op = Op::Mul;
@@ -1255,11 +1253,13 @@ public:
       }
     };
 
-    handle_bounds([](auto lr) -> auto& { return lr->lb_mutator; },
-                  [](auto lr, auto val) { lr->lb_mutator = val; });
+    handle_bounds(
+        [](auto lr) -> auto& { return lr->lb_mutator; },
+        [](auto lr, auto val) { lr->lb_mutator = val; });
 
-    handle_bounds([](auto lr) -> auto& { return lr->ub_mutator; },
-                  [](auto lr, auto val) { lr->ub_mutator = val; });
+    handle_bounds(
+        [](auto lr) -> auto& { return lr->ub_mutator; },
+        [](auto lr, auto val) { lr->ub_mutator = val; });
 
     return true;
   }

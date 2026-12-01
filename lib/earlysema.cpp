@@ -2,6 +2,7 @@
 #include "target_registry.hpp"
 #include "target_utils.hpp"
 #include "types.hpp"
+#include "vector_pattern.hpp"
 #include <cstdlib>
 #include <limits>
 
@@ -88,7 +89,20 @@ bool FragmentTarget() {
 }
 } // namespace
 
+static void VectorizeLastCoordinate(const AST::ptr<AST::DataAccess>& access,
+                                    size_t lanes, const location& loc) {
+  assert(access && access->indices && access->indices->Count() > 0);
+  auto last = access->indices->Count() - 1;
+  auto base = cast<AST::Expr>(access->indices->ValueAt(last));
+  auto lane = AST::Make<AST::VectorIndex>(loc, lanes);
+  auto lane_expr = AST::Make<AST::Expr>(loc, lane);
+  auto indexed = AST::Make<AST::Expr>(loc, "+", base, lane_expr);
+  access->indices->SetValueAt(last, indexed);
+}
+
 bool EarlySemantics::BeforeVisitImpl(AST::Node& n) {
+  if (auto vm = dyn_cast<AST::VectorMemory>(&n))
+    vector_memory_addresses.insert(vm->Address().get());
   if (isa<AST::Program>(&n)) {
     type_equals.Reset();
   } else if (isa<AST::ChoreoFunction>(&n)) {
@@ -103,8 +117,8 @@ bool EarlySemantics::BeforeVisitImpl(AST::Node& n) {
     inthreads_levels.clear();
     inthreads_levels.push_back(0);
     integer_constants.clear();
-    vector_patterns.clear();
     mma_fragment_symbols.clear();
+    vector_memory_addresses.clear();
   } else if (auto pb = dyn_cast<AST::ParallelBy>(&n)) {
     if (pl_depth == 0) pb->SetOuter(true);
     pl_depth++;
@@ -336,23 +350,18 @@ bool EarlySemantics::Visit(AST::Expr& n) {
     }
     SetNodeType(n, result.type);
     if (lhs_ty && !isa<VectorType>(lhs_ty))
-      n.GetL()->AddNote("broadcast", std::to_string(result.type->ElemCount()));
+      SetBroadcastLanes(*n.GetL(), result.type->ElemCount());
     if (rhs_ty && !isa<VectorType>(rhs_ty))
-      n.GetR()->AddNote("broadcast", std::to_string(result.type->ElemCount()));
-    auto lhs_pattern = n.GetL() && n.GetL()->HasNote("vector_pattern")
-                           ? n.GetL()->GetNote("vector_pattern")
-                           : "";
-    auto rhs_pattern = n.GetR() && n.GetR()->HasNote("vector_pattern")
-                           ? n.GetR()->GetNote("vector_pattern")
-                           : "";
-    bool lhs_vector = lhs_ty && isa<VectorType>(lhs_ty);
-    bool rhs_vector = rhs_ty && isa<VectorType>(rhs_ty);
-    if ((n.op == Op::Add && ((lhs_pattern == "unit" && !rhs_vector) ||
-                             (rhs_pattern == "unit" && !lhs_vector))) ||
-        (n.op == Op::Sub && lhs_pattern == "unit" && !rhs_vector))
-      n.AddNote("vector_pattern", "unit");
-    else
-      n.AddNote("vector_pattern", "unknown");
+      SetBroadcastLanes(*n.GetR(), result.type->ElemCount());
+    if (result.type && isa<VectorType>(result.type)) {
+      const bool lhs_vector = lhs_ty && isa<VectorType>(lhs_ty);
+      const bool rhs_vector = rhs_ty && isa<VectorType>(rhs_ty);
+      if ((n.op == Op::Add &&
+           ((vector_units.Contains(n.GetL()) && !rhs_vector) ||
+            (vector_units.Contains(n.GetR()) && !lhs_vector))) ||
+          (n.op == Op::Sub && vector_units.Contains(n.GetL()) && !rhs_vector))
+        vector_units.Add(n);
+    }
     return true;
   };
 
@@ -424,11 +433,9 @@ bool EarlySemantics::Visit(AST::Expr& n) {
       }
       SetNodeType(n, result.type);
       if (!isa<VectorType>(NodeType(*n.GetL())))
-        n.GetL()->AddNote("broadcast",
-                          std::to_string(result.type->ElemCount()));
+        SetBroadcastLanes(*n.GetL(), result.type->ElemCount());
       if (!isa<VectorType>(NodeType(*n.GetR())))
-        n.GetR()->AddNote("broadcast",
-                          std::to_string(result.type->ElemCount()));
+        SetBroadcastLanes(*n.GetR(), result.type->ElemCount());
       return true;
     }
   }
@@ -442,9 +449,8 @@ bool EarlySemantics::Visit(AST::Expr& n) {
         assert(false && "reference type is unknown.");
     }
     SetNodeType(n, rty);
-    if (ref->HasNote("vector_pattern"))
-      n.AddNote("vector_pattern", ref->GetNote("vector_pattern"));
     if (diverges.Contains(dyn_cast<AST::Identifier>(ref))) diverges.Add(n);
+    if (vector_units.Contains(n.GetR())) vector_units.Add(n);
   } else if (n.op == Op::DataOf || n.op == Op::MDataOf) {
     auto ty = NodeType(*n.GetR());
     if (!isa<FutureType>(ty)) {
@@ -1211,7 +1217,7 @@ bool EarlySemantics::CheckInitializerType(const ptr<Type>& ty,
   } else if (isa<StringType>(ty)) {
     Error1(loc, "string variables are not supported yet.");
     return false;
-  } else if (isa<AddrType>(ty)) {
+  } else if (isa<AddrType>(ty) || isa<MemRefType>(ty)) {
     Error1(loc, "pointer variables are not supported.");
     return false;
   } else if (isa<VoidType>(ty)) {
@@ -1474,9 +1480,8 @@ bool EarlySemantics::Visit(AST::NamedVariableDecl& n) {
     }
   }
 
-  if (n.init_expr && n.init_expr->HasNote("vector_pattern"))
-    vector_patterns[InScopeName(n.name_str)] =
-        n.init_expr->GetNote("vector_pattern");
+  if (n.init_expr && vector_units.Contains(n.init_expr))
+    vector_units.Add(InScopeName(n.name_str));
 
   RecordIntegerConstant(n.name_str, constant_init);
   return true;
@@ -1545,6 +1550,7 @@ bool EarlySemantics::Visit(AST::DataAccess& n) {
     return false;
   }
 
+  bool has_vector_index = false;
   size_t idx_count = 0;
   for (auto idx : n.GetIndices()) {
     auto ity = NodeType(*idx);
@@ -1557,7 +1563,13 @@ bool EarlySemantics::Visit(AST::DataAccess& n) {
       Error1(n.LOC(), "expect '" + PSTR(idx) + "' to yield indices but got " +
                           PSTR(ity) + ".");
     }
+    if (vty) has_vector_index = true;
     idx_count += NodeType(*idx)->Dims();
+  }
+
+  if (has_vector_index && !vector_memory_addresses.count(&n)) {
+    Error1(n.LOC(), "vector data access must be the address of an explicit "
+                    "vector memory operation.");
   }
 
   if (!CompatibleRank(sty->Dims(), idx_count)) {
@@ -1654,7 +1666,7 @@ bool EarlySemantics::Visit(AST::VectorIndex& n) {
   }
 
   SetNodeType(n, MakeVectorType(BaseType::S32, n.LaneCount()));
-  n.AddNote("vector_pattern", "unit");
+  vector_units.Add(n);
   return error_count_before == error_count;
 }
 
@@ -1684,17 +1696,78 @@ bool EarlySemantics::Visit(AST::VectorMemory& n) {
       lane_count = vty->ElemCount();
       ++vector_coordinate_count;
       vector_coordinate_index = coordinate_index;
-      unit_stride_coordinate = index->HasNote("vector_pattern") &&
-                               index->GetNote("vector_pattern") == "unit";
+      unit_stride_coordinate = vector_units.Contains(index);
+      SetVectorIndexRole(*index, unit_stride_coordinate
+                                     ? VectorIndexRole::Logical
+                                     : VectorIndexRole::AddressOffset);
     }
     ++coordinate_index;
   }
-  if (!lane_count) {
+  auto set_error_type = [&] {
+    SetNodeType(n, n.IsLoad() ? ptr<Type>(MakeUnknownType())
+                              : ptr<Type>(MakeNoValueType()));
+  };
+  const auto length_kind = n.GetLengthKind();
+  const bool has_vector_coordinate = vector_coordinate_count != 0;
+
+  if (length_kind == VectorLengthKind::Inferred && has_vector_coordinate) {
     Error1(n.Address()->LOC(),
-           "explicit vector memory requires at least one vector coordinate.");
-    ptr<Type> result_ty = n.IsLoad() ? ptr<Type>(MakeUnknownType())
-                                     : ptr<Type>(MakeNoValueType());
-    SetNodeType(n, result_ty);
+           "explicit or inferred vector length requires scalar address "
+           "coordinates.");
+    set_error_type();
+    return false;
+  }
+
+  if (length_kind != VectorLengthKind::Explicit && !has_vector_coordinate) {
+    struct LengthCandidate {
+      const char* operand;
+      size_t lanes;
+    };
+    std::vector<LengthCandidate> candidates;
+    auto consider = [&](const char* operand, const ptr<AST::Node>& node) {
+      if (!node) return;
+      if (auto vty = dyn_cast<VectorType>(NodeType(*node)))
+        candidates.push_back({operand, vty->ElemCount()});
+    };
+    consider("mask", n.Mask());
+    if (n.IsLoad())
+      consider("fallback", n.Other());
+    else
+      consider("value", n.Value());
+
+    if (candidates.empty()) {
+      Error1(n.LOC(), "cannot infer vector length; specify <N>.");
+      set_error_type();
+      return false;
+    }
+
+    auto expected = candidates.front();
+    for (auto& candidate : candidates) {
+      if (candidate.lanes == expected.lanes) continue;
+      Error1(n.LOC(), std::string("cannot infer vector length: ") +
+                          candidate.operand + " has " +
+                          std::to_string(candidate.lanes) + " lanes but " +
+                          expected.operand + " has " +
+                          std::to_string(expected.lanes) + "; specify <N>.");
+      set_error_type();
+      return false;
+    }
+
+    lane_count = expected.lanes;
+    vector_coordinate_count = 1;
+    vector_coordinate_index = n.Address()->GetIndices().size() - 1;
+    unit_stride_coordinate = true;
+    VectorizeLastCoordinate(n.Address(), lane_count, n.LOC());
+    if (auto& last = n.Address()->GetIndices().back())
+      SetVectorIndexRole(*last, VectorIndexRole::Logical);
+  }
+
+  if (length_kind == VectorLengthKind::Explicit &&
+      vector_coordinate_count != 1) {
+    Error1(n.Address()->LOC(),
+           "explicit or inferred vector length requires scalar address "
+           "coordinates.");
+    set_error_type();
     return false;
   }
 
@@ -1729,9 +1802,7 @@ bool EarlySemantics::Visit(AST::VectorMemory& n) {
     Error1(n.Address()->LOC(), "vector memory address must name a scalar "
                                "element but got " +
                                    PSTR(address_ty) + ".");
-    ptr<Type> result_ty = n.IsLoad() ? ptr<Type>(MakeUnknownType())
-                                     : ptr<Type>(MakeNoValueType());
-    SetNodeType(n, result_ty);
+    set_error_type();
     return false;
   }
 
@@ -1757,12 +1828,15 @@ bool EarlySemantics::Visit(AST::VectorMemory& n) {
                       STR(expected) + "'.");
   };
 
+  n.SetMemRefType(
+      MakeMemRefType(MakeVectorType(address_scalar->GetBaseType(), lane_count),
+                     address_scalar->GetStorage()));
+
   if (n.IsLoad()) {
     if (n.Other())
       check_value_type(NodeType(*n.Other()), n.Other()->LOC(),
                        "masked load fallback");
     SetNodeType(n, MakeVectorType(address_scalar->GetBaseType(), lane_count));
-    n.AddNote("vector_pattern", "unknown");
   } else {
     check_value_type(NodeType(*n.Value()), n.Value()->LOC(),
                      "vector store value");
@@ -1865,9 +1939,9 @@ bool EarlySemantics::Visit(AST::Assignment& n) {
 
     if (diverges.Contains(n.value)) diverges.Add(InScopeName(n.GetName()));
 
-    if (n.value->HasNote("vector_pattern"))
-      vector_patterns[InScopeName(n.GetName())] =
-          n.value->GetNote("vector_pattern");
+    auto unit_name = InScopeName(n.GetName());
+    vector_units.Remove(unit_name);
+    if (vector_units.Contains(n.value)) vector_units.Add(unit_name);
 
     RecordIntegerConstant(n.GetName(), constant_init);
     return true;
@@ -1916,9 +1990,9 @@ bool EarlySemantics::Visit(AST::Assignment& n) {
     return false;
   }
 
-  if (n.value->HasNote("vector_pattern"))
-    vector_patterns[InScopeName(n.GetName())] =
-        n.value->GetNote("vector_pattern");
+  auto unit_name = InScopeName(n.GetName());
+  vector_units.Remove(unit_name);
+  if (vector_units.Contains(n.value)) vector_units.Add(unit_name);
 
   return true;
 }
@@ -1974,11 +2048,6 @@ bool EarlySemantics::Visit(AST::Identifier& n) {
       SetNodeType(n, MakeIntegerType());
     } else
       ReportErrorWhenUseBeforeDefine(n.LOC(), n.name);
-  }
-  if (SSTab().IsDeclared(n.name)) {
-    auto pattern = vector_patterns.find(InScopeName(n.name));
-    if (pattern != vector_patterns.end())
-      n.AddNote("vector_pattern", pattern->second);
   }
   return true;
 }

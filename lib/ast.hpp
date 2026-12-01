@@ -1470,6 +1470,8 @@ private:
   ptr<Expr> mask = nullptr;
   ptr<Expr> other = nullptr;
   std::optional<VectorAddressKind> access_kind;
+  VectorLengthKind length_kind = VectorLengthKind::LegacyInferred;
+  ptr<MemRefType> memref_type;
 
 public:
   VectorMemory(const location& l, Kind k, const ptr<DataAccess>& a,
@@ -1500,6 +1502,10 @@ public:
     return *access_kind;
   }
   void SetAccessKind(VectorAddressKind k) { access_kind = k; }
+  VectorLengthKind GetLengthKind() const { return length_kind; }
+  void SetLengthKind(VectorLengthKind kind) { length_kind = kind; }
+  const ptr<MemRefType>& GetMemRefType() const { return memref_type; }
+  void SetMemRefType(const ptr<MemRefType>& type) { memref_type = type; }
   void SetValue(const ptr<Node>& v) { value = v; }
   void SetOther(const ptr<Expr>& o) { other = o; }
   bool IsMasked() const { return mask != nullptr; }
@@ -1508,6 +1514,8 @@ public:
     auto copy = Make<VectorMemory>(LOC(), kind, CloneP(address), CloneP(value),
                                    CloneP(mask), CloneP(other));
     if (access_kind) copy->SetAccessKind(*access_kind);
+    copy->SetLengthKind(length_kind);
+    copy->SetMemRefType(memref_type);
     return copy;
   }
 

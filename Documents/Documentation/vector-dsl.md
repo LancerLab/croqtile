@@ -32,7 +32,7 @@ Vector values are inferred; no public vector type annotation is required.
 
 ```choreo
 lane = vec.iota<64>;
-values = vec.load(buffer.at(lane));
+values = vec.load<64>(buffer.at(0));
 values = values + 1.0f;
 mask = values > 0.0f;
 selected = mask ? values : 0.0f;
@@ -51,18 +51,26 @@ converted = __to<f32>(selected);
 
 ## Vector memory access
 
+The canonical form refers to a scalar data element. The vector length may be
+stated explicitly as `N`, or omitted and inferred by the compiler:
+
 ```choreo
-values = vec.load(buffer.at(coordinates));
-masked = vec.load(buffer.at(coordinates), mask, other);
-vec.store(buffer.at(coordinates), values);
-vec.store(buffer.at(coordinates), values, mask);
+values = vec.load<64>(buffer.at(base));
+masked = vec.load(buffer.at(base), mask, other);
+vec.store<64>(buffer.at(base), values);
+vec.store(buffer.at(base), values, mask);
+vec.store(buffer.at(base), values);
 ```
 
-- The address is a normal Croqtile element address ending in `.at(...)`.
-- At least one coordinate must be a vector.
-- Scalar coordinates broadcast; multiple vector coordinates are zipped
-  lane-wise and must have the same lane count.
-- A rank mismatch must be resolved with an explicit view or flattening.
+When `<N>` is omitted, the compiler infers the lane count from vector-sized
+operands: a mask, a masked-load fallback, or a store value. All such operands
+must agree. If no operand provides a lane count, or the operands disagree, the
+compiler reports that the vector length cannot be inferred and asks for `<N>`.
+
+- `.at(...)` remains single-element retrieval; its coordinates are scalar.
+- The trailing address coordinate is vectorized internally for `N` lanes.
+- `N` is a compile-time vector length and must be legal for the target and
+  element type.
 - The load result element type is the buffer element type. Use an explicit
   `__to<T>` when a different type is required.
 - The store value element type must match the buffer element type, unless an
@@ -72,6 +80,8 @@ vec.store(buffer.at(coordinates), values, mask);
   outside the buffer bounds.
 - A mask is scalar `bool` or `vector<bool, N>`. Vector masks are not scalar
   control-flow conditions; use vector ternary or masked memory instead.
+- The canonical memory form covers contiguous access. Indirect/gather forms
+  remain on the legacy path until an offset operand is introduced.
 
 ## Target limits
 
@@ -86,27 +96,33 @@ vec.store(buffer.at(coordinates), values, mask);
 - Vector parameters, vector returns, lane extraction/insertion, and a public
   vector type annotation are not part of this surface.
 
-## Compatibility and migration
+## Syntax modes and legacy compatibility
 
-The parenthesized memory form is the canonical spelling. During the
-compatibility window, the compiler also accepts the legacy spelling in a
-complete assignment or statement position:
+The canonical syntax has two equivalent spellings: explicit length and inferred
+length. Inferred length is a canonical simplification, not a compatibility
+fallback. It is available in both syntax modes.
+
+The legacy vector-indexed address forms are a separate compatibility path:
 
 ```choreo
+values = vec.load(buffer.at(lane));  // legacy
 values = vec.load buffer.at(lane);   // legacy
-vec.store buffer.at(lane), values;   // legacy
+vec.store(buffer.at(lane), values);  // legacy
 ```
 
-The compatibility mode is selected with:
+The syntax mode is selected with:
 
 ```text
 -fvec-syntax=legacy   # current default; accepts legacy and canonical forms
--fvec-syntax=call     # canonical form only; rejects the legacy spelling
+-fvec-syntax=call     # canonical forms only; <N> may be explicit or inferred
 ```
 
-The default will move to the canonical form in a future release, after which
-legacy mode will be available only through the compatibility flag. The legacy
-spelling will be removed in a later release.
+In `-fvec-syntax=call` mode, legacy vector-indexed addresses and no-parenthesis
+forms are diagnostics. A parenthesized form without `<N>` is accepted and either
+infers the length or reports that the length cannot be inferred. The default
+will move to the canonical form in a future release, after which legacy mode
+will be available only through the compatibility flag. The legacy spelling will
+be removed in a later release.
 
 Migration tooling:
 
@@ -115,4 +131,7 @@ python3 scripts/migrate_vec_syntax.py path/to/kernels
 python3 scripts/migrate_vec_syntax.py --write path/to/kernels
 ```
 
-The first command reports changes; the second rewrites files in place.
+The tool currently rewrites only the legacy no-parenthesis spelling into the
+parenthesized legacy form. It does not add `<N>` or convert vector-indexed
+addresses into canonical scalar-address form, so migration remains a source
+review step.

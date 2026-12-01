@@ -11,6 +11,7 @@
 #include "symvals.hpp"
 #include "target.hpp"
 #include "types.hpp"
+#include "vector_access.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -509,6 +510,34 @@ struct AssessmentStats {
 void PrintAssessmentStats(const AssessmentStats& s);
 
 class SymbolTable;
+
+// Analysis state shared only by vector-related passes.
+struct VectorContext {
+  std::unordered_map<const AST::Node*, VectorAccessStyle> access_styles;
+  std::map<std::pair<const AST::Node*, std::string>, ExplicitVectorOperandFacts>
+      explicit_operands;
+
+  void ClearAccessStyles() { access_styles.clear(); }
+  void SetAccessStyle(const AST::Node& node, VectorAccessStyle style) {
+    if (style != VectorAccessStyle::None) access_styles[&node] = style;
+  }
+  VectorAccessStyle GetAccessStyle(const AST::Node* node) const {
+    auto it = access_styles.find(node);
+    return it == access_styles.end() ? VectorAccessStyle::None : it->second;
+  }
+
+  void ClearExplicitOperands() { explicit_operands.clear(); }
+  void SetExplicitOperand(const AST::Node& node, const std::string& prefix,
+                          const ExplicitVectorOperandFacts& facts) {
+    explicit_operands[{&node, prefix}] = facts;
+  }
+  const ExplicitVectorOperandFacts*
+  GetExplicitOperand(const AST::Node* node, const std::string& prefix) const {
+    auto it = explicit_operands.find({node, prefix});
+    return it == explicit_operands.end() ? nullptr : &it->second;
+  }
+};
+
 // per-compilation context
 class CompilationContext {
 private:
@@ -518,6 +547,7 @@ private:
   MemReuseStats mem_reuse_stats;     // accumulated across all functions
   MemUsageStats mem_usage_stats;     // peak per-tier usage across all functions
   BufferAccessLog buffer_access_log; // buffer access log from analysis
+  std::unique_ptr<VectorContext> vector_context_;
   std::unique_ptr<Target> compile_target = nullptr;
   std::map<std::string, std::unique_ptr<Target>> device_targets;
   std::vector<ArchId> archs;
@@ -619,6 +649,7 @@ public:
     std::unique_ptr<CGIHolder> cgi_holder;
     // PlDepthMap snapshot.
     std::shared_ptr<PlDepthMapHolder> pl_depth_map;
+    std::unique_ptr<VectorContext> vector_context;
     TargetCompilationState();
     ~TargetCompilationState();
     TargetCompilationState(TargetCompilationState&&) noexcept;
@@ -653,6 +684,20 @@ public:
     return sym_tab;
   }
 
+  bool VectorSupportEnabled() const {
+    if (!HasTarget()) return false;
+    return TargetSupportsExplicitVector() || TargetSupportVectorize();
+  }
+  VectorContext* Vector() {
+    if (!VectorSupportEnabled()) return nullptr;
+    if (!vector_context_) vector_context_ = std::make_unique<VectorContext>();
+    return vector_context_.get();
+  }
+  const VectorContext* Vector() const {
+    if (!VectorSupportEnabled()) return nullptr;
+    return vector_context_.get();
+  }
+
   FunctionContext& GetFunctionContext(const std::string fname) {
     return function_contexts[fname];
   }
@@ -670,6 +715,7 @@ public:
     if (ct == nullptr) return false;
     compile_target = std::move(ct);
     InvalidatePlDepthMap();
+    vector_context_.reset();
     return true;
   }
 
@@ -677,6 +723,7 @@ public:
     auto old = std::move(compile_target);
     compile_target = std::move(ct);
     InvalidatePlDepthMap();
+    vector_context_.reset();
     return old;
   }
 
@@ -718,10 +765,12 @@ public:
   void ClearArchs() {
     archs.clear();
     InvalidatePlDepthMap();
+    vector_context_.reset();
   }
   void SetArchs(const std::vector<ArchId>& a) {
     archs = a;
     InvalidatePlDepthMap();
+    vector_context_.reset();
   }
   void AddArch(const ArchId& arch) {
     ArchId resolved = arch;
@@ -743,6 +792,7 @@ public:
                          GetTarget().Name() + "'.");
     archs.push_back(resolved);
     InvalidatePlDepthMap();
+    vector_context_.reset();
   }
 
   int GetOptimizationLevel() const {

@@ -1,0 +1,12 @@
+// RUN: choreo -e %s | FileCheck %s
+// RUN: choreo -e -fvec-syntax=call %s | FileCheck %s
+
+__co__ void explicit_vector_length(f32 [64] input, f32 [64] output) {
+  parallel by 1 : thread {
+    values = vec.load<32>(input.at(0));
+    vec.store<32>(output.at(0), values);
+  }
+}
+
+// CHECK: Var Decl (unknown): values =  VEC.LOAD input[ (0 + VEC.INDEX<32>) ]
+// CHECK: VEC.STORE output[ (0 + VEC.INDEX<32>) ], values

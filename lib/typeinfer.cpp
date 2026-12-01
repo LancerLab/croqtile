@@ -4,6 +4,7 @@
 #include "colors.hpp"
 #include "target_utils.hpp"
 #include "types.hpp"
+#include "vector_pattern.hpp"
 
 using namespace Choreo;
 
@@ -726,11 +727,9 @@ bool TypeInference::Visit(AST::Expr& n) {
       cur_type = n.GetType();
       if (n.IsBinary()) {
         if (!isa<VectorType>(NodeType(*n.GetL())))
-          n.GetL()->AddNote("broadcast",
-                            std::to_string(result.type->ElemCount()));
+          SetBroadcastLanes(*n.GetL(), result.type->ElemCount());
         if (!isa<VectorType>(NodeType(*n.GetR())))
-          n.GetR()->AddNote("broadcast",
-                            std::to_string(result.type->ElemCount()));
+          SetBroadcastLanes(*n.GetR(), result.type->ElemCount());
       }
     }
     return true;
@@ -775,11 +774,9 @@ bool TypeInference::Visit(AST::Expr& n) {
     if (set_vector_result(result)) {
       if (result.type) {
         if (!isa<VectorType>(NodeType(*n.GetL())))
-          n.GetL()->AddNote("broadcast",
-                            std::to_string(result.type->ElemCount()));
+          SetBroadcastLanes(*n.GetL(), result.type->ElemCount());
         if (!isa<VectorType>(NodeType(*n.GetR())))
-          n.GetR()->AddNote("broadcast",
-                            std::to_string(result.type->ElemCount()));
+          SetBroadcastLanes(*n.GetR(), result.type->ElemCount());
       }
       return result.type != nullptr;
     }

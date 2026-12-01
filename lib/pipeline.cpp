@@ -57,6 +57,7 @@ Choreo::CompilationContext::SaveTargetState() {
   s.cgi_holder = std::make_unique<TargetCompilationState::CGIHolder>();
   s.cgi_holder->cgi = std::move(CodeGenInfo::instance);
   s.pl_depth_map = std::move(pl_depth_map_);
+  s.vector_context = std::move(vector_context_);
   return s;
 }
 
@@ -70,6 +71,7 @@ void Choreo::CompilationContext::RestoreTargetState(
   SymbolTable::anon_pb_count = s.anon_pb_count;
   CodeGenInfo::instance = std::move(s.cgi_holder->cgi);
   pl_depth_map_ = std::move(s.pl_depth_map);
+  vector_context_ = std::move(s.vector_context);
 }
 
 using namespace Choreo;

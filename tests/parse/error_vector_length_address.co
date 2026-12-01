@@ -1,0 +1,10 @@
+// RUN: not choreo -fvec-syntax=call %s 2>&1 | FileCheck %s
+
+__co__ void error_vector_length_address(f32 [16] input) {
+  parallel by 1 : thread {
+    lane = vec.index<4>;
+    values = vec.load(input.at(lane));
+  }
+}
+
+// CHECK: error: explicit or inferred vector length requires scalar address coordinates.

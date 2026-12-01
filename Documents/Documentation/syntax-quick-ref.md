@@ -105,10 +105,12 @@
 | `vec.iota<N>(start)` | Affine sequence with stride 1 |
 | `vec.iota<N>(start, stride)` | Affine sequence |
 | `vec.fill<N>(value)` | Splat value to all lanes |
-| `vec.load(buffer.at(coords))` | Vector load |
-| `vec.load(buffer.at(coords), mask, other)` | Masked vector load |
-| `vec.store(buffer.at(coords), value)` | Vector store |
-| `vec.store(buffer.at(coords), value, mask)` | Masked vector store |
+| `vec.load<N>(buffer.at(coords))` | Vector load |
+| `vec.load<N>(buffer.at(coords), mask, other)` | Masked vector load |
+| `vec.load(buffer.at(coords), mask, other)` | Masked vector load, inferred `N` |
+| `vec.store<N>(buffer.at(coords), value)` | Vector store |
+| `vec.store(buffer.at(coords), value)` | Vector store, inferred `N` |
+| `vec.store(buffer.at(coords), value, mask)` | Masked vector store, inferred `N` |
 
 See [Explicit Vectors](vector-dsl.md) for address, mask, mutability, and
 compatibility details.

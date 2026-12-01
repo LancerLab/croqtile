@@ -1,0 +1,10 @@
+// RUN: not choreo -fvec-syntax=call %s 2>&1 | FileCheck %s
+
+__co__ void error_vector_length_inference() {
+  parallel by 1 : thread {
+    local f32 [64] data;
+    values = vec.load(data.at(0));
+  }
+}
+
+// CHECK: error: cannot infer vector length; specify <N>.
