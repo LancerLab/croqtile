@@ -1035,7 +1035,45 @@ void SyncRecovery::RunRecovery() {
         dbgs() << "\n";
       }
       if (!g) {
-        dbgs() << "    (no HB graph for scope; handovers unordered)\n";
+        // Ordinary, sequential reuse has no phase graph. Use the statement
+        // preorder and stop at the first later access to the same slot.
+        // This is a conservative direct-transition search for code without
+        // inthreads phases.
+        for (size_t i = 0; i < slot.size(); ++i) {
+          const auto& a = slot[i];
+          for (size_t j = 0; j < slot.size(); ++j) {
+            if (i == j) continue;
+            const auto& b = slot[j];
+            bool found = false;
+            for (size_t k = 0; k < po.size(); ++k) {
+              const AST::Node* s = po[k];
+              if (s == nullptr || isa<LivenessAnalyzer::ScopeEnd>(s)) continue;
+              if (!MentionsBuffer(s, a.buffer_id)) continue;
+              // Find the first later access to the slot by another tenant.
+              for (size_t l = k + 1; l < po.size(); ++l) {
+                const AST::Node* t = po[l];
+                if (t == nullptr || isa<LivenessAnalyzer::ScopeEnd>(t))
+                  continue;
+                bool touches = false;
+                for (const auto& u : slot)
+                  if (MentionsBuffer(t, u.buffer_id)) {
+                    touches = true;
+                    break;
+                  }
+                if (!touches) continue;
+                if (MentionsBuffer(t, b.buffer_id)) {
+                  found = true;
+                  ++total_handovers_;
+                  dbgs() << "    handover " << UnScopedExpr(a.buffer_id)
+                         << " -> " << UnScopedExpr(b.buffer_id)
+                         << " [liveness-free]\n";
+                }
+                break;
+              }
+              if (found) break;
+            }
+          }
+        }
         continue;
       }
 

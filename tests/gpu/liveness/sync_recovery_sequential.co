@@ -1,0 +1,20 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Ordinary sequential reuse has no inthreads phases. The direct transition
+// from a to b is found by stopping at the first later access to the slot.
+
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} [liveness-free]
+
+__co__ s32 [1, 16] sequential_reuse(s32 [1, 16] src) {
+  s32 [1, 16] out;
+  shared s32 [1, 16] a;
+  a.at(0, 0) = src.at(0, 0);
+  out.at(0, 0) = a.at(0, 0);
+  shared s32 [1, 16] b;
+  b.at(0, 0) = src.at(0, 1);
+  out.at(0, 1) = b.at(0, 0);
+  return out;
+}
+
+int main() { return 0; }
