@@ -1053,6 +1053,29 @@ void SyncRecovery::RunRecovery() {
           if (!g->Reaches(a_last, b_first)) continue;
           if (g->Reaches(phase_lists[j].back(), phase_lists[i].front()))
             continue; // concurrent in both directions; not a handover
+          // Direct slot transition: no intermediate phase touches the slot.
+          // The search follows the HB reachability edges and stops at the
+          // first same-slot access by another tenant.
+          bool direct = true;
+          for (size_t k = 0; k < g->phases.size(); ++k) {
+            const auto& p = g->phases[k];
+            if (k <= static_cast<size_t>(a_last) ||
+                k >= static_cast<size_t>(b_first))
+              continue;
+            if (p.buffers_accessed.empty()) continue;
+            // Any access to a buffer assigned to this slot terminates the
+            // path; a direct handover contains no intermediate slot access.
+            bool touches_slot = false;
+            for (const auto& t : slot)
+              if (p.buffers_accessed.count(t.buffer_id)) {
+                touches_slot = true;
+                break;
+              }
+            if (!touches_slot) continue;
+            direct = false;
+            break;
+          }
+          if (!direct) continue;
 
           ++total_handovers_;
           bool hb_merged = false;
