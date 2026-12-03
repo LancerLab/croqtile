@@ -747,11 +747,11 @@ void LivenessAnalyzer::BuildHBGraph(const std::string& paraby_scope) {
       graph.AddEdge(i, i + 1);
   }
 
-  // Signal edges: trigger E in phase i --> wait E in phase j (cross-WG).
-  // Acyclic constraint: only add edges that do not create cycles.
-  // Back-edges (e.g., consumer triggers empty -> producer waits empty)
-  // represent cross-iteration ordering and must be excluded to avoid
-  // false within-iteration happens-before orderings.
+  // Signal edges: trigger E in phase i --> wait E in phase j. The explicit
+  // edge is recorded for every workgroup pair; liveness reachability only
+  // receives the non-cyclic cross-WG edges. Back-edges (e.g., consumer
+  // triggers empty -> producer waits empty) represent cross-iteration
+  // ordering and are retained separately for recovery.
   std::unordered_map<std::string, std::vector<int>> trigger_phases;
   std::unordered_map<std::string, std::vector<int>> wait_phases;
   for (size_t i = 0; i < n; ++i) {
@@ -775,10 +775,8 @@ void LivenessAnalyzer::BuildHBGraph(const std::string& paraby_scope) {
     auto wit = wait_phases.find(event);
     if (wit == wait_phases.end()) continue;
     for (int t : triggers)
-      for (int w : wit->second) {
-        if (graph.phases[t].wg_id != graph.phases[w].wg_id)
-          candidates.push_back({t, w, event});
-      }
+      for (int w : wit->second)
+        if (t != w) candidates.push_back({t, w, event});
   }
   std::sort(candidates.begin(), candidates.end(),
             [&](const SignalEdge& a, const SignalEdge& b) {
@@ -788,9 +786,15 @@ void LivenessAnalyzer::BuildHBGraph(const std::string& paraby_scope) {
 
   for (const auto& e : candidates) {
     if (!graph.Reaches(e.wait_idx, e.trigger_idx)) {
-      graph.AddEdge(e.trigger_idx, e.wait_idx);
-      graph.ComputeTransitiveClosure();
+      graph.signal_edges.push_back({e.trigger_idx, e.wait_idx});
+      // Liveness/placement keep the established acyclic cross-WG relation.
+      // The structured recovery graph consumes signal_edges directly.
+      if (graph.phases[e.trigger_idx].wg_id != graph.phases[e.wait_idx].wg_id) {
+        graph.AddEdge(e.trigger_idx, e.wait_idx);
+        graph.ComputeTransitiveClosure();
+      }
     } else {
+      graph.back_edges.push_back({e.trigger_idx, e.wait_idx});
       VST_DEBUG(dbgs() << "  Skipped back-edge: phase " << e.trigger_idx
                        << " -> phase " << e.wait_idx << " (event '" << e.event
                        << "' would create cycle)\n");

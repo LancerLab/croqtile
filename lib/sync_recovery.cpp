@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -273,32 +275,6 @@ std::vector<int> PhasesOf(const HBGraph& g, const std::string& buf) {
   return out;
 }
 
-// A direct transition is the first same-slot access reached along an HB path.
-// Phase IDs are creation order, not execution order, so directness must be
-// determined from the reachability relation rather than a numeric interval.
-bool DirectPhaseTransition(const HBGraph& g, int from, int to,
-                           const std::vector<Tenant>& slot) {
-  auto touches_slot = [&](int phase) {
-    for (const auto& t : slot)
-      if (g.phases[phase].buffers_accessed.count(t.buffer_id)) return true;
-    return false;
-  };
-  std::deque<int> queue;
-  std::set<int> visited{from};
-  for (int next : g.successors[from]) queue.push_back(next);
-  while (!queue.empty()) {
-    int phase = queue.front();
-    queue.pop_front();
-    if (!visited.insert(phase).second) continue;
-    if (touches_slot(phase)) {
-      if (phase == to) return true;
-      continue;
-    }
-    for (int next : g.successors[phase]) queue.push_back(next);
-  }
-  return false;
-}
-
 // --- C3: coarse access-domain typing ---
 // Canonical domains: GR generic-read, GW generic-write, ER engine-read,
 // EW engine-write. Tags recorded by the liveness analyzer: "AddUse" (GR),
@@ -477,21 +453,386 @@ struct SequentialAccess {
   std::set<std::string> domains;
 };
 
-// Does the function leave an async engine read of the slot outstanding before
-// `upto`? A synchronous read is self-discharging only when it is not hiding
-// earlier async work: a blocking copy retires its own read, not the groups
-// issued by a previous async copy. Scan the whole prefix, not just the
-// current phase: an earlier phase can leave engine reads outstanding across a
-// barrier, and a false positive here only keeps a drain (under-removal).
-bool HasEarlierAsyncEngineRead(
-    const std::vector<const LivenessAnalyzer::Stmt*>& po, int upto,
-    const std::string& buffer) {
-  if (upto < 0) return false;
-  for (size_t i = 0; i < static_cast<size_t>(upto) && i < po.size(); ++i) {
-    auto* d = dyn_cast<AST::DMA>(po[i]);
-    if (d != nullptr && d->IsAsync() && DmaReadsSlot(d, buffer)) return true;
+// The structured recovery graph is an access-level control-flow graph with
+// happens-before edges between workgroups. Loop back edges are explicit edge
+// kinds and are followed by the same visited-set reachability search as every
+// other edge; the kind only labels loop-carried discoveries.
+enum class StructuredEdgeKind { NORMAL, LOOP_ENTRY, BACK_EDGE };
+
+struct StructuredEdge {
+  const AST::Node* to;
+  StructuredEdgeKind kind;
+};
+
+using StructuredAccessMap =
+    std::map<const AST::Node*, std::vector<SequentialAccess>>;
+using StructuredEdgeMap =
+    std::map<const AST::Node*, std::vector<StructuredEdge>>;
+
+struct StructuredProgram {
+  std::vector<BufferAccessEvent> events;
+  StructuredAccessMap accesses;
+  StructuredEdgeMap edges;
+};
+
+struct StructuredRegion {
+  const AST::Node* entry = nullptr;
+  std::vector<const AST::Node*> exits;
+  // Break exits leave the owning loop after its header; continue exits return
+  // to that header. They are carried separately so an intervening statement in
+  // the body is never wired after them.
+  std::vector<const AST::Node*> breaks;
+  std::vector<const AST::Node*> continues;
+  // Functions and inthreads bodies are separate control-flow regions. Their
+  // only incoming edges are the explicitly modeled happens-before edges.
+  bool isolated = false;
+};
+
+class StructuredGraphBuilder {
+public:
+  explicit StructuredGraphBuilder(StructuredEdgeMap& edges) : edges_(edges) {}
+
+  void Build(const AST::Node& root) {
+    if (auto* program = dyn_cast<AST::Program>(&root)) {
+      BuildSequence(program->GetBody().get());
+      return;
+    }
+    BuildNode(&root);
   }
-  return false;
+
+private:
+  StructuredEdgeMap& edges_;
+
+  void AddEdge(const AST::Node* from, const AST::Node* to,
+               StructuredEdgeKind kind) {
+    if (from == nullptr || to == nullptr) return;
+    edges_[from].push_back({to, kind});
+  }
+
+  StructuredRegion BuildSequence(const AST::MultiNodes* body) {
+    StructuredRegion result;
+    if (body == nullptr) return result;
+    std::vector<const AST::Node*> pending;
+    for (size_t i = 0; i < body->Count(); ++i) {
+      StructuredRegion current = BuildNode(body->SubAt(i).get());
+      if (current.isolated) continue;
+      if (result.entry == nullptr) result.entry = current.entry;
+      for (const AST::Node* exit : pending)
+        AddEdge(exit, current.entry, StructuredEdgeKind::NORMAL);
+      pending = std::move(current.exits);
+      result.breaks.insert(result.breaks.end(), current.breaks.begin(),
+                           current.breaks.end());
+      result.continues.insert(result.continues.end(), current.continues.begin(),
+                              current.continues.end());
+    }
+    result.exits = std::move(pending);
+    return result;
+  }
+
+  StructuredRegion BuildNode(const AST::Node* n) {
+    if (n == nullptr) return {};
+    if (isa<AST::Return>(n)) {
+      StructuredRegion result;
+      result.entry = n;
+      return result;
+    }
+    if (isa<AST::Break>(n)) {
+      StructuredRegion result;
+      result.entry = n;
+      result.breaks.push_back(n);
+      return result;
+    }
+    if (isa<AST::Continue>(n)) {
+      StructuredRegion result;
+      result.entry = n;
+      result.continues.push_back(n);
+      return result;
+    }
+
+    if (auto* loop = dyn_cast<AST::ForeachBlock>(n))
+      return BuildLoop(n, loop->GetBody().get(), /*zero_iteration=*/false);
+    if (auto* loop = dyn_cast<AST::WhileBlock>(n))
+      return BuildLoop(n, loop->GetBody().get(), /*zero_iteration=*/true);
+    if (auto* with = dyn_cast<AST::WithBlock>(n)) {
+      bool contains_foreach = false;
+      if (with->GetBody())
+        for (size_t i = 0; i < with->GetBody()->Count(); ++i)
+          if (isa<AST::ForeachBlock>(with->GetBody()->SubAt(i).get()))
+            contains_foreach = true;
+      // Normalization can retain a WithBlock around the ForeachBlock for the
+      // same source loop. Only the inner node owns the back edge; treating
+      // both as loops would manufacture an extra nested region.
+      if (with->withins && with->withins->Count() > 0 && !contains_foreach)
+        return BuildLoop(n, with->GetBody().get(), /*zero_iteration=*/false);
+    }
+
+    if (auto* ie = dyn_cast<AST::IfElseBlock>(n)) {
+      StructuredRegion then_region = BuildSequence(ie->GetThenBody().get());
+      StructuredRegion else_region = BuildSequence(ie->GetElseBody().get());
+      StructuredRegion result;
+      result.entry = n;
+      AddEdge(n, then_region.entry, StructuredEdgeKind::NORMAL);
+      result.exits = std::move(then_region.exits);
+      result.breaks = std::move(then_region.breaks);
+      result.continues = std::move(then_region.continues);
+      // An empty branch falls through from the condition node. A non-empty
+      // branch with no normal exit (e.g. it returns) must not.
+      if (then_region.entry == nullptr) result.exits.push_back(n);
+      if (ie->HasElse()) {
+        AddEdge(n, else_region.entry, StructuredEdgeKind::NORMAL);
+        result.exits.insert(result.exits.end(), else_region.exits.begin(),
+                            else_region.exits.end());
+        if (else_region.entry == nullptr) result.exits.push_back(n);
+        result.breaks.insert(result.breaks.end(), else_region.breaks.begin(),
+                             else_region.breaks.end());
+        result.continues.insert(result.continues.end(),
+                                else_region.continues.begin(),
+                                else_region.continues.end());
+      } else {
+        // The false path bypasses the then region and reaches the join.
+        result.exits.push_back(n);
+      }
+      return result;
+    }
+
+    if (auto* it = dyn_cast<AST::InThreadsBlock>(n)) {
+      StructuredRegion body = BuildSequence(it->GetBody().get());
+      StructuredRegion result;
+      result.entry = n;
+      result.isolated = true;
+      AddEdge(n, body.entry, StructuredEdgeKind::NORMAL);
+      result.exits = std::move(body.exits);
+      return result;
+    }
+
+    if (auto* block = dyn_cast<AST::Block>(n)) {
+      StructuredRegion body = BuildSequence(block->GetBody().get());
+      StructuredRegion result;
+      result.entry = n;
+      result.isolated = isa<AST::ChoreoFunction>(n);
+      AddEdge(n, body.entry, StructuredEdgeKind::NORMAL);
+      result.exits = body.exits.empty() ? std::vector<const AST::Node*>{n}
+                                        : std::move(body.exits);
+      result.breaks = std::move(body.breaks);
+      result.continues = std::move(body.continues);
+      return result;
+    }
+
+    StructuredRegion result;
+    result.entry = n;
+    result.exits.push_back(n);
+    return result;
+  }
+
+  StructuredRegion BuildLoop(const AST::Node* header,
+                             const AST::MultiNodes* body_nodes,
+                             bool zero_iteration) {
+    StructuredRegion body = BuildSequence(body_nodes);
+    StructuredRegion result;
+    result.entry = header;
+    AddEdge(header, body.entry, StructuredEdgeKind::LOOP_ENTRY);
+    for (const AST::Node* exit : body.exits)
+      AddEdge(exit, header, StructuredEdgeKind::BACK_EDGE);
+    for (const AST::Node* cont : body.continues)
+      AddEdge(cont, header, StructuredEdgeKind::BACK_EDGE);
+    // A body exit has two successors: the back edge above and the ordinary
+    // loop-exit edge to the next statement. Fixed-trip regions do not get a
+    // header->after edge: the body always executes, so bypassing it would
+    // invent a direct path over an intermediate slot access. A while loop may
+    // execute zero times, so it keeps that exit from its header.
+    result.exits = std::move(body.exits);
+    result.exits.insert(result.exits.end(), body.breaks.begin(),
+                        body.breaks.end());
+    // An empty fixed-trip body has no exit node of its own, but control still
+    // reaches the statement after the loop. A non-empty body ending in return
+    // must not gain that edge.
+    if (zero_iteration || body.entry == nullptr) result.exits.push_back(header);
+    return result;
+  }
+};
+
+const AST::Node*
+PhaseBoundaryStmt(const std::vector<const LivenessAnalyzer::Stmt*>& po,
+                  size_t stmt_id, bool last) {
+  if (po.empty() || stmt_id >= po.size()) return nullptr;
+  if (last) {
+    while (stmt_id > 0 && isa<LivenessAnalyzer::ScopeEnd>(po[stmt_id]))
+      --stmt_id;
+  } else {
+    while (stmt_id + 1 < po.size() &&
+           isa<LivenessAnalyzer::ScopeEnd>(po[stmt_id]))
+      ++stmt_id;
+  }
+  const AST::Node* stmt = po[stmt_id];
+  return isa<LivenessAnalyzer::ScopeEnd>(stmt) ? nullptr : stmt;
+}
+
+void AddStructuredHBEdges(
+    StructuredEdgeMap& edges, const std::map<std::string, HBGraph>& hb_graphs,
+    const std::vector<const LivenessAnalyzer::Stmt*>& po) {
+  for (const auto& [name, graph] : hb_graphs) {
+    // Every signal edge is trigger-phase -> wait-phase. Translate the phase
+    // boundary to the actual trigger and wait statements, including when the
+    // structured CFG already happens to order them in the same workgroup.
+    for (const auto& [from, to] : graph.signal_edges) {
+      if (from < 0 || to < 0 ||
+          static_cast<size_t>(from) >= graph.phases.size() ||
+          static_cast<size_t>(to) >= graph.phases.size())
+        continue;
+      const AST::Node* producer =
+          PhaseBoundaryStmt(po, graph.phases[from].last_stmt_id, true);
+      const AST::Node* consumer =
+          PhaseBoundaryStmt(po, graph.phases[to].first_stmt_id, false);
+      if (producer != nullptr && consumer != nullptr)
+        edges[producer].push_back({consumer, StructuredEdgeKind::NORMAL});
+    }
+    for (const auto& [from, to] : graph.back_edges) {
+      if (from < 0 || to < 0 ||
+          static_cast<size_t>(from) >= graph.phases.size() ||
+          static_cast<size_t>(to) >= graph.phases.size())
+        continue;
+      const AST::Node* producer =
+          PhaseBoundaryStmt(po, graph.phases[from].last_stmt_id, true);
+      const AST::Node* consumer =
+          PhaseBoundaryStmt(po, graph.phases[to].first_stmt_id, false);
+      if (producer != nullptr && consumer != nullptr)
+        edges[producer].push_back({consumer, StructuredEdgeKind::BACK_EDGE});
+    }
+  }
+}
+
+StructuredProgram
+BuildStructuredProgram(AST::Node& root,
+                       const std::map<std::string, HBGraph>& hb_graphs,
+                       const std::vector<const LivenessAnalyzer::Stmt*>& po) {
+  StructuredProgram program;
+  BufferAccessLog saved_access_log = CCtx().GetBufferAccessLog();
+  BufferAccessAnalyzer access_analyzer;
+  access_analyzer.RunOnProgram(root);
+  program.events = CCtx().GetBufferAccessLog().events;
+  CCtx().GetBufferAccessLog() = std::move(saved_access_log);
+
+  for (const auto& event : program.events) {
+    if (event.allocation || event.stmt == nullptr) continue;
+    std::string domain;
+    // MMA fragment loads/stores are synchronous transfers in the Choreo
+    // instantiation. The paper's asynchronous MMA rows are deferred; typing
+    // them as engine accesses here would invent bulk-group obligations.
+    if (event.entity == AccessEntity::THREADS ||
+        event.entity == AccessEntity::MMA)
+      domain = event.kind == AccessKind::WRITE ? "GW" : "GR";
+    else
+      domain = event.kind == AccessKind::WRITE ? "EW" : "ER";
+    auto& accesses = program.accesses[event.stmt];
+    if (!accesses.empty() && accesses.back().buffer == event.buffer)
+      accesses.back().domains.insert(domain);
+    else
+      accesses.push_back({event.stmt, event.buffer, {domain}});
+  }
+
+  StructuredGraphBuilder builder(program.edges);
+  builder.Build(root);
+  AddStructuredHBEdges(program.edges, hb_graphs, po);
+  return program;
+}
+
+struct DirectAccessPair {
+  SequentialAccess producer;
+  SequentialAccess consumer;
+  bool back_edge = false;
+};
+
+std::vector<DirectAccessPair>
+DiscoverStructuredHandovers(const StructuredProgram& program,
+                            const std::vector<Tenant>& slot) {
+  std::set<std::string> slot_buffers;
+  for (const auto& tenant : slot) slot_buffers.insert(tenant.buffer_id);
+
+  auto slot_accesses = [&](const AST::Node* stmt) {
+    std::vector<SequentialAccess> result;
+    auto it = program.accesses.find(stmt);
+    if (it == program.accesses.end()) return result;
+    for (const auto& access : it->second)
+      if (slot_buffers.count(access.buffer)) result.push_back(access);
+    return result;
+  };
+
+  std::vector<DirectAccessPair> result;
+  std::set<
+      std::tuple<const AST::Node*, std::string, const AST::Node*, std::string>>
+      recorded;
+
+  for (const auto& [source_stmt, source_accesses] : program.accesses) {
+    for (const auto& source : source_accesses) {
+      if (!slot_buffers.count(source.buffer)) continue;
+
+      // One visited-set reachability search over immediate CFG and HB
+      // successors. Loop back edges are followed like every other edge; the
+      // visited set makes each witness simple. The crossed-back flag is only
+      // diagnostic (it labels loop-carried discoveries).
+      struct WorkItem {
+        const AST::Node* stmt;
+        bool crossed_back;
+      };
+      std::deque<WorkItem> queue;
+      auto enqueue_edges = [&](const AST::Node* from, bool crossed_back) {
+        auto eit = program.edges.find(from);
+        if (eit == program.edges.end()) return;
+        for (const auto& edge : eit->second)
+          queue.push_back(
+              {edge.to,
+               crossed_back || edge.kind == StructuredEdgeKind::BACK_EDGE});
+      };
+      enqueue_edges(source.stmt, false);
+
+      std::set<const AST::Node*> visited;
+      while (!queue.empty()) {
+        WorkItem item = queue.front();
+        queue.pop_front();
+        if (item.stmt == nullptr || !visited.insert(item.stmt).second) continue;
+
+        auto consumers = slot_accesses(item.stmt);
+        if (!consumers.empty()) {
+          for (const auto& consumer : consumers) {
+            if (consumer.buffer == source.buffer) continue;
+            auto key = std::make_tuple(source.stmt, source.buffer,
+                                       consumer.stmt, consumer.buffer);
+            if (!recorded.insert(key).second) continue;
+            result.push_back({source, consumer, item.crossed_back});
+          }
+          // Every same-slot access, including a same-tenant access, closes
+          // this path. In particular, no indirect pair leaks through it.
+          continue;
+        }
+        enqueue_edges(item.stmt, item.crossed_back);
+      }
+    }
+  }
+  return result;
+}
+
+int PhaseForAccess(const HBGraph& graph, const AST::Node* stmt,
+                   const std::map<const AST::Node*, int>& preorder_index,
+                   const std::string& buffer,
+                   const std::vector<int>& tenant_phases) {
+  auto it = preorder_index.find(stmt);
+  if (it == preorder_index.end()) return -1;
+  const size_t stmt_id = static_cast<size_t>(it->second);
+  int containing = -1;
+  int accessing = -1;
+  for (int phase : tenant_phases) {
+    if (phase < 0 || static_cast<size_t>(phase) >= graph.phases.size())
+      continue;
+    const auto& ph = graph.phases[phase];
+    if (ph.first_stmt_id > stmt_id || stmt_id > ph.last_stmt_id) continue;
+    containing = phase;
+    if (ph.buffers_accessed.count(buffer) != 0) accessing = phase;
+  }
+  if (accessing >= 0) return accessing;
+  if (containing >= 0) return containing;
+  // A phase boundary can be a synthetic scope marker rather than the access
+  // itself; a single tenant phase is still unambiguous.
+  return tenant_phases.size() == 1 ? tenant_phases.front() : -1;
 }
 
 // Does the handover producer guarantee its engine writes have retired before
@@ -564,45 +905,22 @@ bool SourceEventWaitDischarges(
   return saw_async_write;
 }
 
-// Direction filter for drain preconditions: a read drain folds against the
-// last engine read, a full drain against the last engine write.
-enum class AccessDir { Any, Read, Write };
-
-// Preorder index of the last statement in the phase that touches the slot in
-// the requested direction. Read/Write restrict to engine (DMA) statements.
-int LastSlotAccessIndex(const std::vector<const LivenessAnalyzer::Stmt*>& po,
-                        const HBGraph& g, int phase, const std::string& buffer,
-                        AccessDir dir) {
-  const auto& ph = g.phases[phase];
-  int last = -1;
-  for (size_t i = ph.first_stmt_id; i <= ph.last_stmt_id && i < po.size();
-       ++i) {
-    const AST::Node* s = po[i];
-    if (s == nullptr || isa<LivenessAnalyzer::ScopeEnd>(s)) continue;
-    if (dir == AccessDir::Any) {
-      if (!MentionsBuffer(s, buffer)) continue;
-    } else {
-      auto* d = dyn_cast<AST::DMA>(s);
-      if (d == nullptr) continue;
-      if (dir == AccessDir::Read && !DmaReadsSlot(d, buffer)) continue;
-      if (dir == AccessDir::Write && !DmaWritesSlot(d, buffer)) continue;
-    }
-    last = (int)i;
-  }
-  return last;
-}
-
-// A synchronous engine access has no outstanding work once it retires, so it
-// discharges its own read-drain obligation (a blocking copy has finished
-// reading before the next statement runs). Full drains are not discharged
-// this way: a thread-executed copy does not retire a group's writes.
+// A synchronous engine access has no outstanding work of its own once it
+// retires. For a read drain this is a finished read; for a full drain it is a
+// finished write. The caller enables the full-drain case only when no earlier
+// asynchronous write is outstanding: a blocking copy retires its own work,
+// not the groups issued by an earlier asynchronous copy.
 bool SelfDischarging(const AST::Node* s, const AST::Node& ins,
                      const std::string& buffer) {
   auto* cw = dyn_cast<AST::CompletionWait>(&ins);
   if (cw == nullptr || buffer.empty()) return false;
-  if (cw->GetKind() != CompletionWaitKind::READ_DRAIN) return false;
   auto* d = dyn_cast<AST::DMA>(s);
-  return d != nullptr && !d->IsAsync() && DmaReadsSlot(d, buffer);
+  if (d == nullptr || d->IsAsync()) return false;
+  if (cw->GetKind() == CompletionWaitKind::READ_DRAIN)
+    return DmaReadsSlot(d, buffer);
+  if (cw->GetKind() == CompletionWaitKind::FULL_DRAIN)
+    return DmaWritesSlot(d, buffer);
+  return false;
 }
 
 // Record, for every wait/trigger/DMA in one Choreo function, the innermost
@@ -1005,6 +1323,15 @@ void SyncRecovery::RunRecovery() {
   const auto& hb_graphs = mr->LA().HBGraphs();
   const auto& po = mr->LA().PreorderStmts();
   for (size_t i = 0; i < po.size(); ++i) preorder_index_[po[i]] = (int)i;
+  int next_synthetic_preorder = static_cast<int>(po.size());
+  auto preorder_of = [&](const AST::Node* stmt) {
+    auto [it, inserted] =
+        preorder_index_.emplace(stmt, next_synthetic_preorder);
+    if (inserted) ++next_synthetic_preorder;
+    return it->second;
+  };
+  StructuredProgram structured_program =
+      BuildStructuredProgram(*root_, hb_graphs, po);
 
   for (const auto& [df_name, ctx] : df_ctxs) {
     // --- C1: tenant reconstruction from post-coloring offsets ---
@@ -1079,223 +1406,139 @@ void SyncRecovery::RunRecovery() {
         }
         dbgs() << "\n";
       }
-      bool use_sequential = !g && !ctx.has_control_flow;
-      if (g && !ctx.has_control_flow) {
-        use_sequential = true;
-        for (const auto& phases : phase_lists)
-          if (!phases.empty()) use_sequential = false;
-      }
-      if (use_sequential) {
-        BufferAccessLog saved_access_log = CCtx().GetBufferAccessLog();
-        BufferAccessAnalyzer access_analyzer;
-        access_analyzer.RunOnProgram(*root_);
-        std::set<std::string> slot_buffers;
-        for (const auto& tenant : slot) slot_buffers.insert(tenant.buffer_id);
-        std::vector<SequentialAccess> seq;
-        for (const auto& event : CCtx().GetBufferAccessLog().events) {
-          if (event.allocation || !slot_buffers.count(event.buffer)) continue;
-          std::string domain;
-          if (event.entity == AccessEntity::THREADS)
-            domain = event.kind == AccessKind::WRITE ? "GW" : "GR";
-          else
-            domain = event.kind == AccessKind::WRITE ? "EW" : "ER";
-          if (!seq.empty() && seq.back().stmt == event.stmt &&
-              seq.back().buffer == event.buffer)
-            seq.back().domains.insert(domain);
-          else
-            seq.push_back({event.stmt, event.buffer, {domain}});
-        }
-        CCtx().GetBufferAccessLog() = std::move(saved_access_log);
-        // Ordinary sequential reuse: start at each actual data access and stop
-        // at the first later access to any tenant of the slot. Unlike a
-        // declaration/wait scan, this preserves access directions and gives a
-        // concrete producer-side insertion frontier.
-        for (size_t k = 0; k < seq.size(); ++k) {
-          const AST::Node* s = seq[k].stmt;
-          const std::string& producer = seq[k].buffer;
-          const auto& a_domains = seq[k].domains;
-          if (!preorder_index_.count(s))
-            preorder_index_[s] = (int)(po.size() + k);
-          for (size_t l = k + 1; l < seq.size(); ++l) {
-            const std::string& receiver = seq[l].buffer;
-            if (receiver == producer) break;
-            const auto& b_domains = seq[l].domains;
-            ++total_handovers_;
-            dbgs() << "    handover " << UnScopedExpr(producer) << " -> "
-                   << UnScopedExpr(receiver) << " [liveness-free]";
-            auto obligations = DeriveObligations(a_domains, b_domains);
-            if (!obligations.empty()) {
-              dbgs() << " obligations:";
-              for (const auto& o : obligations)
-                dbgs() << " " << o.dep << "[" << o.pair << "](" << o.cls << ":"
-                       << o.primitive << ")";
-            }
-            dbgs() << "\n";
+      auto emit_structured_pairs = [&]() {
+        std::map<std::string, size_t> slot_index;
+        for (size_t i = 0; i < slot.size(); ++i)
+          slot_index[slot[i].buffer_id] = i;
 
-            int last_access = preorder_index_[s];
-            int last_engine_read = a_domains.count("ER") ? last_access : -1;
-            int last_engine_write = a_domains.count("EW") ? last_access : -1;
-            for (const auto& o : obligations) {
-              if (o.cls == "visibility")
-                AddInsert(s,
-                          AST::Make<AST::Fence>(
-                              s->LOC(), ParallelLevel::GROUP, Storage::SHARED,
-                              FenceOrder::ACQ_REL, FenceEntity::TMA),
-                          /*after=*/true, last_access);
-              if (o.cls != "completion") continue;
-              if (o.primitive.rfind("read-drain", 0) == 0) {
-                auto* dma = dyn_cast<AST::DMA>(s);
-                bool earlier_async_read = false;
-                for (size_t q = 0; q < k; ++q) {
-                  auto* prior = dyn_cast<AST::DMA>(seq[q].stmt);
-                  earlier_async_read |= prior != nullptr && prior->IsAsync() &&
-                                        seq[q].buffer == producer &&
-                                        seq[q].domains.count("ER");
-                }
-                bool can_self = dma != nullptr && !dma->IsAsync() &&
-                                last_engine_read >= 0 && !earlier_async_read;
-                AddInsert(s,
-                          AST::Make<AST::CompletionWait>(
-                              s->LOC(), FenceEntity::TMA,
-                              CompletionWaitKind::READ_DRAIN, 0),
-                          /*after=*/true, last_engine_read, producer, can_self);
-              } else if (o.primitive.rfind("P9:wait_group", 0) == 0) {
-                AddInsert(s,
-                          AST::Make<AST::CompletionWait>(
-                              s->LOC(), FenceEntity::TMA,
-                              CompletionWaitKind::FULL_DRAIN, 0),
-                          /*after=*/true, last_engine_write, producer);
-              }
-              // Engine-wait obligations are receiver/event bound and have no
-              // producer-side bulk-group insertion in the sequential path.
-            }
-            break;
-          }
-        }
-        continue;
-      }
-
-      std::vector<std::set<std::string>> tenant_doms;
-      for (size_t i = 0; i < slot.size(); ++i)
-        tenant_doms.push_back(
-            TenantDomains(*g, phase_lists[i], slot[i].buffer_id));
-
-      for (size_t i = 0; i < slot.size(); ++i)
-        for (size_t j = 0; j < slot.size(); ++j) {
-          if (i == j || phase_lists[i].empty() || phase_lists[j].empty())
-            continue;
-          // Choose a producer phase from which some HB path reaches this
-          // consumer before any other same-slot access. Prefer the latest
-          // such phase in preorder; it carries the producer-side frontier.
-          int a_last = -1, b_first = -1;
-          for (int ap : phase_lists[i]) {
-            if (ap <= a_last) continue;
-            for (int bp : phase_lists[j]) {
-              if (!g->Reaches(ap, bp)) continue;
-              if (!DirectPhaseTransition(*g, ap, bp, slot)) continue;
-              a_last = ap;
-              b_first = bp;
-              break;
-            }
-          }
-          if (a_last < 0) continue;
-
+        auto pairs = DiscoverStructuredHandovers(structured_program, slot);
+        for (const auto& pair : pairs) {
+          size_t i = slot_index[pair.producer.buffer];
+          size_t j = slot_index[pair.consumer.buffer];
           ++total_handovers_;
           bool hb_merged = false;
           for (const auto& [x, y] : ctx.hb_overlapped_pairs)
-            if ((x == slot[i].buffer_id && y == slot[j].buffer_id) ||
-                (x == slot[j].buffer_id && y == slot[i].buffer_id)) {
+            if ((x == pair.producer.buffer && y == pair.consumer.buffer) ||
+                (x == pair.consumer.buffer && y == pair.producer.buffer)) {
               hb_merged = true;
               break;
             }
           if (hb_merged) ++hb_merged_handovers_;
 
-          dbgs() << "    handover " << UnScopedExpr(slot[i].buffer_id) << " -> "
-                 << UnScopedExpr(slot[j].buffer_id)
-                 << (hb_merged ? " [hb-merged]" : " [liveness-free]")
-                 << " stmts [" << g->phases[a_last].last_stmt_id << " -> "
-                 << g->phases[b_first].first_stmt_id << "]";
-          auto sigs = WitnessSignals(*g, a_last, b_first);
-          if (!sigs.empty()) {
-            dbgs() << " witness:";
-            for (const auto& s : sigs) dbgs() << " " << s;
+          const int producer_preorder = preorder_of(pair.producer.stmt);
+          dbgs() << "    handover " << UnScopedExpr(pair.producer.buffer)
+                 << " -> " << UnScopedExpr(pair.consumer.buffer)
+                 << (hb_merged ? " [hb-merged]" : " [liveness-free]");
+          if (pair.back_edge) dbgs() << " back-edge";
+
+          const int a_phase =
+              g ? PhaseForAccess(*g, pair.producer.stmt, preorder_index_,
+                                 pair.producer.buffer, phase_lists[i])
+                : -1;
+          const int b_phase =
+              g ? PhaseForAccess(*g, pair.consumer.stmt, preorder_index_,
+                                 pair.consumer.buffer, phase_lists[j])
+                : -1;
+          if (a_phase >= 0 && b_phase >= 0) {
+            std::vector<std::string> sigs;
+            if (a_phase <= b_phase ||
+                g->phases[a_phase].wg_id != g->phases[b_phase].wg_id) {
+              sigs = WitnessSignals(*g, a_phase, b_phase);
+            } else {
+              if (!g->phases[a_phase].signal_out.empty())
+                sigs.push_back(g->phases[a_phase].signal_out);
+              if (!g->phases[b_phase].signal_in.empty())
+                sigs.push_back(g->phases[b_phase].signal_in);
+            }
+            if (!sigs.empty()) {
+              dbgs() << " witness:";
+              for (const auto& sig : sigs) dbgs() << " " << sig;
+            }
           }
-          auto obligations = DeriveObligations(tenant_doms[i], tenant_doms[j]);
+
+          auto obligations =
+              DeriveObligations(pair.producer.domains, pair.consumer.domains);
           if (!obligations.empty()) {
             dbgs() << " obligations:";
             for (const auto& o : obligations)
               dbgs() << " " << o.dep << "[" << o.pair << "](" << o.cls << ":"
                      << o.primitive << ")";
           }
-          // C6: frontier insertion targets (always-insert; the elimination
-          // pass removes the redundant ones later). Both a visibility fence
-          // and a bulk-group drain are per-thread: they must execute on the
-          // threads that produced the slot, after the last access and before
-          // the sync that hands the slot over --- i.e. inside the producer
-          // tenant, at the phase boundary (never on the receiver).
-          auto site = ProducerFrontier(po, *g, a_last);
+
+          FrontierSite site = a_phase >= 0
+                                  ? ProducerFrontier(po, *g, a_phase)
+                                  : FrontierSite{pair.producer.stmt, true};
+          if (site.stmt == nullptr) site = {pair.producer.stmt, true};
+          const int last_access = producer_preorder;
+          const int last_engine_read =
+              pair.producer.domains.count("ER") ? last_access : -1;
+          const int last_engine_write =
+              pair.producer.domains.count("EW") ? last_access : -1;
           bool event_discharge = false;
-          if (site.stmt != nullptr) {
-            const int last_access = LastSlotAccessIndex(
-                po, *g, a_last, slot[i].buffer_id, AccessDir::Any);
-            const int last_engine_read = LastSlotAccessIndex(
-                po, *g, a_last, slot[i].buffer_id, AccessDir::Read);
-            const int last_engine_write = LastSlotAccessIndex(
-                po, *g, a_last, slot[i].buffer_id, AccessDir::Write);
-            for (const auto& o : obligations) {
-              if (o.cls == "visibility")
-                AddInsert(site.stmt,
-                          AST::Make<AST::Fence>(
-                              site.stmt->LOC(), ParallelLevel::GROUP,
-                              Storage::SHARED, FenceOrder::ACQ_REL,
-                              FenceEntity::TMA),
-                          site.after, last_access);
-              if (o.cls != "completion") continue;
-              // Group-bound completion classes drain on the producing
-              // threads: a WAR read-drain when the engine read the slot, a
-              // full drain when the engine wrote it and the next tenant
-              // reuses it. `engine-wait` classes are bound to the engine's
-              // own event on the receiver and stay dump-only.
-              if (o.primitive.rfind("read-drain", 0) == 0) {
-                bool can_self = false;
-                if (last_engine_read >= 0 &&
-                    static_cast<size_t>(last_engine_read) < po.size()) {
-                  auto* d = dyn_cast<AST::DMA>(po[last_engine_read]);
-                  can_self = d != nullptr && !d->IsAsync() &&
-                             DmaReadsSlot(d, slot[i].buffer_id) &&
-                             !HasEarlierAsyncEngineRead(po, last_engine_read,
-                                                        slot[i].buffer_id);
-                }
-                AddInsert(site.stmt,
-                          AST::Make<AST::CompletionWait>(
-                              site.stmt->LOC(), FenceEntity::TMA,
-                              CompletionWaitKind::READ_DRAIN, 0),
-                          site.after, last_engine_read, slot[i].buffer_id,
-                          can_self);
-              } else if (o.primitive.rfind("P9:wait_group", 0) == 0)
-                AddInsert(site.stmt,
-                          AST::Make<AST::CompletionWait>(
-                              site.stmt->LOC(), FenceEntity::TMA,
-                              CompletionWaitKind::FULL_DRAIN, 0),
-                          site.after, last_engine_write, slot[i].buffer_id);
-              // `engine-wait` classes are bound to the engine's own event on
-              // the receiver. When the receiver's phase starts at a wait on
-              // the producer's trigger event and the producer has already
-              // ordered the engine writes before that trigger, the source
-              // event wait discharges the obligation in place; no primitive
-              // is synthesized. KEEP shows the raw synthesis (nothing), so
-              // the attribution is only recorded on the normal path.
-              else if (o.primitive.rfind("engine-wait", 0) == 0 &&
-                       !keep_insertions_ && !event_discharge) {
-                auto idx_it = preorder_index_.find(site.stmt);
-                const int trig_idx =
-                    idx_it == preorder_index_.end() ? -1 : idx_it->second;
-                if (SourceEventWaitDischarges(po, *g, phase_lists[i], a_last,
-                                              b_first, slot[i].buffer_id,
-                                              site.stmt, trig_idx)) {
-                  event_discharge = true;
-                  ++discharged_waits_;
-                }
+          for (const auto& o : obligations) {
+            if (o.cls == "visibility")
+              AddInsert(
+                  site.stmt,
+                  AST::Make<AST::Fence>(site.stmt->LOC(), ParallelLevel::GROUP,
+                                        Storage::SHARED, FenceOrder::ACQ_REL,
+                                        FenceEntity::TMA),
+                  site.after, last_access);
+            if (o.cls != "completion") continue;
+            if (o.primitive.rfind("read-drain", 0) == 0) {
+              auto* dma = dyn_cast<AST::DMA>(pair.producer.stmt);
+              // A loop back edge can leave work from a previous iteration
+              // outstanding even when no earlier preorder event exists. Keep
+              // the drain if any async read of this buffer is present.
+              bool any_async_read = false;
+              for (const auto& event : structured_program.events) {
+                if (event.buffer != pair.producer.buffer ||
+                    event.kind != AccessKind::READ ||
+                    event.entity == AccessEntity::THREADS)
+                  continue;
+                auto* prior = dyn_cast<AST::DMA>(event.stmt);
+                any_async_read |= prior != nullptr && prior->IsAsync();
+              }
+              bool can_self = dma != nullptr && !dma->IsAsync() &&
+                              last_engine_read >= 0 && !any_async_read;
+              AddInsert(site.stmt,
+                        AST::Make<AST::CompletionWait>(
+                            site.stmt->LOC(), FenceEntity::TMA,
+                            CompletionWaitKind::READ_DRAIN, 0),
+                        site.after, last_engine_read, pair.producer.buffer,
+                        can_self);
+            } else if (o.primitive.rfind("P9:wait_group", 0) == 0) {
+              auto* dma = dyn_cast<AST::DMA>(pair.producer.stmt);
+              // As above: a previous loop iteration is not in the preorder
+              // prefix, so any async write of this buffer disables the
+              // synchronous-copy self-discharge.
+              bool any_async_write = false;
+              for (const auto& event : structured_program.events) {
+                if (event.buffer != pair.producer.buffer ||
+                    event.kind != AccessKind::WRITE ||
+                    event.entity == AccessEntity::THREADS)
+                  continue;
+                auto* prior = dyn_cast<AST::DMA>(event.stmt);
+                any_async_write |= prior != nullptr && prior->IsAsync();
+              }
+              bool can_self = dma != nullptr && !dma->IsAsync() &&
+                              last_engine_write >= 0 && !any_async_write;
+              AddInsert(site.stmt,
+                        AST::Make<AST::CompletionWait>(
+                            site.stmt->LOC(), FenceEntity::TMA,
+                            CompletionWaitKind::FULL_DRAIN, 0),
+                        site.after, last_engine_write, pair.producer.buffer,
+                        can_self);
+            } else if (o.primitive.rfind("engine-wait", 0) == 0 &&
+                       !keep_insertions_ && !event_discharge &&
+                       !pair.back_edge && a_phase >= 0 && b_phase >= 0) {
+              auto idx_it = preorder_index_.find(site.stmt);
+              const int trig_idx =
+                  idx_it == preorder_index_.end() ? -1 : idx_it->second;
+              if (SourceEventWaitDischarges(po, *g, phase_lists[i], a_phase,
+                                            b_phase, pair.producer.buffer,
+                                            site.stmt, trig_idx)) {
+                event_discharge = true;
+                ++discharged_waits_;
               }
             }
           }
@@ -1304,6 +1547,9 @@ void SyncRecovery::RunRecovery() {
             dbgs() << "[sync-recovery] discharge AST::CompletionWait"
                    << " (source event wait)\n";
         }
+      };
+      emit_structured_pairs();
+      continue;
     }
   }
 }

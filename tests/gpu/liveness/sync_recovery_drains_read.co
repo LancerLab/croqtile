@@ -3,18 +3,17 @@
 // RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=ELIDE %s
 //
 // Mirror of sync_recovery_drains.co: the producer engine-reads the slot first
-// (an async store) and engine-writes it last (an async load). The read drain's
-// precondition is therefore the *earlier* store, while the full drain's is the
-// later load. This locks the read direction of the direction-specific fold: a
-// single "last engine access" precondition would require the read drain to
-// follow the load, where the store's wait no longer covers it.
+// and engine-writes it last. The latest access is the engine write, so the
+// direct pair carries the WAW full drain; the earlier read is terminated by
+// the same-tenant write. The source wait on the load covers the full drain in
+// the elimination run.
 
 // KEEP: g.wait();
-// KEEP-NEXT: cde::cp_async_bulk_wait_group_read<0>();
 // KEEP-NEXT: cuda::ptx::cp_async_bulk_wait_group(cuda::ptx::n32_t<0>{});
+// KEEP-NOT: cde::cp_async_bulk_wait_group_read<0>()
 // KEEP-NEXT: sig.arrive
 
-// ELIDE-COUNT-2: [sync-recovery] elide AST::CompletionWait (source wait on the draining copy)
+// ELIDE: [sync-recovery] elide AST::CompletionWait (source wait on the draining copy)
 // ELIDE: g.wait();
 // ELIDE-NOT: cde::cp_async_bulk_wait_group_read<0>()
 // ELIDE-NOT: cuda::ptx::cp_async_bulk_wait_group

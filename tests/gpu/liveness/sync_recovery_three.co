@@ -2,20 +2,18 @@
 // RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>/dev/null | FileCheck --check-prefix=KEEP %s
 // RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=ELIDE %s
 //
-// Three tenants on one slot, chained by two signals. The middle tenant is
-// engine-written and engine-read, so the a -> b handover carries a WAW
-// obligation that lowers to a full drain, while b -> c is engine-writer to
-// generic and stays event-bound. The source waits on both futures, so the
-// queued full drain is elided in place.
+// Three tenants on one slot, chained by two signals. Each producer reads back
+// the slot after its engine write, so the direct transition uses the latest
+// generic read: a -> b is WAR[GR->EW] before reissue and b -> c is
+// WAR[GR->GW] ordering. Neither needs a bulk-group drain.
 
 // KEEP: f.wait();
-// KEEP: cuda::ptx::cp_async_bulk_wait_group(cuda::ptx::n32_t<0>{});
-// KEEP-NEXT: sig1.arrive
+// KEEP-NOT: cuda::ptx::cp_async_bulk_wait_group
+// KEEP: sig1.arrive
 
-// ELIDE-DAG: handover a -> b
-// ELIDE-DAG: handover b -> c
-// ELIDE-DAG: elide AST::CompletionWait (source wait on the draining copy)
-// ELIDE: [sync-recovery] summary: {{.*}} 0 completion waits discharged in place
+// ELIDE-DAG: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](completion:P1:before-reissue)
+// ELIDE-DAG: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAR[GR->GW](ordering:P1:sync-edge)
+// ELIDE-NOT: [sync-recovery] elide AST::CompletionWait
 // ELIDE: f.wait();
 // ELIDE-NOT: cuda::ptx::cp_async_bulk_wait_group
 // ELIDE: sig1.arrive

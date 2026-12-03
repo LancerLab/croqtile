@@ -398,6 +398,16 @@ public:
   struct HBGraph {
     std::vector<HBPhase> phases;
     std::vector<std::vector<int>> successors;
+    // Signal edges are trigger-phase -> wait-phase. They are recorded for all
+    // workgroup pairs so recovery can add the explicit HB edge even when the
+    // structured CFG already orders the two statements. The acyclic
+    // `reachable` relation used by liveness/placement still contains only the
+    // edges that do not create cycles.
+    std::vector<std::pair<int, int>> signal_edges;
+    // Cycle-forming signal edges are retained separately so recovery can add
+    // them to its immediate-successor graph without changing the acyclic
+    // reachability relation used by liveness and placement.
+    std::vector<std::pair<int, int>> back_edges;
     std::vector<std::vector<bool>> reachable;
     std::set<std::string> globally_live_bufs;
 

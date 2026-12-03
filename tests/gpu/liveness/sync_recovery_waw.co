@@ -2,20 +2,17 @@
 // RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>/dev/null | FileCheck --check-prefix=KEEP %s
 // RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=ELIDE %s
 //
-// Engine-write direction (WAW): tenant a is engine-written (async load into the
-// slot) and then read; tenant b reuses the slot as another async load
-// destination. The WAW[EW->EW] obligation is a full bulk-group drain on the
-// producing threads, before the trigger. The source already waits on the
-// future of the copy that wrote the slot, which retires the write in place, so
-// the elimination pass removes the queued drain (ELIDE run). KEEP=1 shows the
-// raw synthesis, and with it the full-group lowering (the read-drain class
-// covers the other lowering path).
+// Per-access directness: tenant a engine-writes the slot and then reads it
+// back. The read is the last access before tenant b's engine write, so the
+// direct pair is WAR[GR->EW], ordered before reissue; the earlier EW access is
+// terminated by a's own read and must not produce a WAW full drain.
 
 // KEEP: f.wait();
-// KEEP: cuda::ptx::cp_async_bulk_wait_group(cuda::ptx::n32_t<0>{});
-// KEEP-NEXT: sig1.arrive
+// KEEP-NOT: cuda::ptx::cp_async_bulk_wait_group
+// KEEP: sig1.arrive
 
-// ELIDE-DAG: [sync-recovery] elide AST::CompletionWait (source wait on the draining copy)
+// ELIDE: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](completion:P1:before-reissue)
+// ELIDE-NOT: [sync-recovery] elide AST::CompletionWait
 // ELIDE: f.wait();
 // ELIDE-NOT: cuda::ptx::cp_async_bulk_wait_group
 // ELIDE: sig1.arrive
