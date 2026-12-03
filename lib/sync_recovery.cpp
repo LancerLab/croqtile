@@ -529,6 +529,63 @@ private:
     return result;
   }
 
+  static bool HasDirectInThreads(const AST::MultiNodes* body) {
+    if (body == nullptr) return false;
+    for (size_t i = 0; i < body->Count(); ++i)
+      if (isa<AST::InThreadsBlock>(body->SubAt(i).get())) return true;
+    return false;
+  }
+
+  // A ParallelBy body whose direct children are InThreadsBlock statements is
+  // a fork/join region, not a sequential list. Outer control enters every
+  // branch; branch exits join the following statement. There is deliberately
+  // no edge from one branch to a sibling branch: those paths exist only through
+  // an explicit trigger -> wait HB edge.
+  StructuredRegion BuildConcurrentBody(const AST::Node* header,
+                                       const AST::MultiNodes* body) {
+    StructuredRegion result;
+    result.entry = header;
+    std::vector<const AST::Node*> pending{header};
+    size_t i = 0;
+    while (i < body->Count()) {
+      if (isa<AST::InThreadsBlock>(body->SubAt(i).get())) {
+        std::vector<const AST::Node*> branch_exits;
+        while (i < body->Count() &&
+               isa<AST::InThreadsBlock>(body->SubAt(i).get())) {
+          auto* branch = cast<AST::InThreadsBlock>(body->SubAt(i).get());
+          StructuredRegion br = BuildSequence(branch->GetBody().get());
+          for (const AST::Node* p : pending)
+            AddEdge(p, br.entry, StructuredEdgeKind::NORMAL);
+          if (br.entry == nullptr)
+            branch_exits.push_back(branch);
+          else
+            branch_exits.insert(branch_exits.end(), br.exits.begin(),
+                                br.exits.end());
+          result.breaks.insert(result.breaks.end(), br.breaks.begin(),
+                               br.breaks.end());
+          result.continues.insert(result.continues.end(), br.continues.begin(),
+                                  br.continues.end());
+          ++i;
+        }
+        pending = std::move(branch_exits);
+        continue;
+      }
+
+      StructuredRegion part = BuildNode(body->SubAt(i).get());
+      ++i;
+      if (part.isolated) continue;
+      for (const AST::Node* p : pending)
+        AddEdge(p, part.entry, StructuredEdgeKind::NORMAL);
+      pending = std::move(part.exits);
+      result.breaks.insert(result.breaks.end(), part.breaks.begin(),
+                           part.breaks.end());
+      result.continues.insert(result.continues.end(), part.continues.begin(),
+                              part.continues.end());
+    }
+    result.exits = std::move(pending);
+    return result;
+  }
+
   StructuredRegion BuildNode(const AST::Node* n) {
     if (n == nullptr) return {};
     if (isa<AST::Return>(n)) {
@@ -603,6 +660,11 @@ private:
       AddEdge(n, body.entry, StructuredEdgeKind::NORMAL);
       result.exits = std::move(body.exits);
       return result;
+    }
+
+    if (auto* pb = dyn_cast<AST::ParallelBy>(n)) {
+      if (HasDirectInThreads(pb->GetBody().get()))
+        return BuildConcurrentBody(n, pb->GetBody().get());
     }
 
     if (auto* block = dyn_cast<AST::Block>(n)) {
