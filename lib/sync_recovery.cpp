@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -12,6 +13,7 @@
 #include <set>
 
 #include "aux.hpp"
+#include "buffer_access_analysis.hpp"
 #include "context.hpp"
 #include "liveness_analysis.hpp"
 #include "mem_reuse.hpp"
@@ -114,6 +116,12 @@ void SyncRecovery::AddInsert(const AST::Node* anchor,
                              const ptr<AST::Node>& node, bool after,
                              int not_before, const std::string& buffer,
                              bool self_discharge) {
+  // Debug-only unsafe arm for the compiler-level runtime experiment: keep the
+  // source program, planning, and every other synthesized operation intact,
+  // but omit the recovery completion wait. Never set in production.
+  if (std::getenv("CHOREO_SYNC_RECOVERY_OMIT_COMPLETION") &&
+      isa<AST::CompletionWait>(node.get()))
+    return;
   auto& list = pending_inserts_[anchor];
   for (auto& p : list) {
     if (p.after != after) continue;
@@ -263,6 +271,32 @@ std::vector<int> PhasesOf(const HBGraph& g, const std::string& buf) {
   for (size_t i = 0; i < g.phases.size(); ++i)
     if (g.phases[i].buffers_accessed.count(buf)) out.push_back((int)i);
   return out;
+}
+
+// A direct transition is the first same-slot access reached along an HB path.
+// Phase IDs are creation order, not execution order, so directness must be
+// determined from the reachability relation rather than a numeric interval.
+bool DirectPhaseTransition(const HBGraph& g, int from, int to,
+                           const std::vector<Tenant>& slot) {
+  auto touches_slot = [&](int phase) {
+    for (const auto& t : slot)
+      if (g.phases[phase].buffers_accessed.count(t.buffer_id)) return true;
+    return false;
+  };
+  std::deque<int> queue;
+  std::set<int> visited{from};
+  for (int next : g.successors[from]) queue.push_back(next);
+  while (!queue.empty()) {
+    int phase = queue.front();
+    queue.pop_front();
+    if (!visited.insert(phase).second) continue;
+    if (touches_slot(phase)) {
+      if (phase == to) return true;
+      continue;
+    }
+    for (int next : g.successors[phase]) queue.push_back(next);
+  }
+  return false;
 }
 
 // --- C3: coarse access-domain typing ---
@@ -428,19 +462,27 @@ bool MentionsBuffer(const AST::Node* n, const std::string& buffer) {
 }
 
 bool DmaReadsSlot(const AST::DMA* dma, const std::string& buffer) {
-  return dma->from != nullptr && MentionsBuffer(dma->from.get(), buffer);
+  return dma != nullptr && dma->from != nullptr &&
+         MentionsBuffer(dma->from.get(), buffer);
 }
 
 bool DmaWritesSlot(const AST::DMA* dma, const std::string& buffer) {
-  return dma->to != nullptr && MentionsBuffer(dma->to.get(), buffer);
+  return dma != nullptr && dma->to != nullptr &&
+         MentionsBuffer(dma->to.get(), buffer);
 }
+
+struct SequentialAccess {
+  const AST::Node* stmt;
+  std::string buffer;
+  std::set<std::string> domains;
+};
 
 // Does the function leave an async engine read of the slot outstanding before
 // `upto`? A synchronous read is self-discharging only when it is not hiding
 // earlier async work: a blocking copy retires its own read, not the groups
-// issued by a previous async copy. Scan the whole prefix, not just the current
-// phase: an earlier phase can leave engine reads outstanding across a barrier,
-// and a false positive here only keeps a drain (under-removal).
+// issued by a previous async copy. Scan the whole prefix, not just the
+// current phase: an earlier phase can leave engine reads outstanding across a
+// barrier, and a false positive here only keeps a drain (under-removal).
 bool HasEarlierAsyncEngineRead(
     const std::vector<const LivenessAnalyzer::Stmt*>& po, int upto,
     const std::string& buffer) {
@@ -481,10 +523,11 @@ bool SourceEventWaitDischarges(
       if (!id) return false;
       trigger_bound.insert(UnScopedExpr(id->name));
     }
-  // Futures awaited by the statement immediately before the trigger. Requiring
-  // an immediate predecessor in the same statement list (not merely the
-  // previous preorder statement across a synthetic scope end) keeps a wait
-  // inside a conditional branch from being mistaken for an unconditional one.
+  // Futures awaited by the statement immediately before the trigger.
+  // Requiring an immediate predecessor in the same statement list (not merely
+  // the previous preorder statement across a synthetic scope end) keeps a
+  // wait inside a conditional branch from being mistaken for an unconditional
+  // one.
   std::set<std::string> awaited;
   if (trig_idx > 0 && trig_idx <= (int)po.size()) {
     if (auto* w = dyn_cast<AST::Wait>(po[trig_idx - 1])) {
@@ -635,10 +678,11 @@ const AST::WithIn* FindWithIn(const AST::WithBlock* w, const std::string& iv) {
   return nullptr;
 }
 
-// Two loops define the same iteration space when their visible range variables
-// have the same bounds. Choreo keeps the bounds on the surrounding `with`
-// clause rather than on the normalized Foreach, so compare the matching
-// WithIn expressions; fall back to explicit loop bounds when present.
+// Two loops define the same iteration space when their visible range
+// variables have the same bounds. Choreo keeps the bounds on the surrounding
+// `with` clause rather than on the normalized Foreach, so compare the
+// matching WithIn expressions; fall back to explicit loop bounds when
+// present.
 bool SameLoopExtent(const SyncScope& a, const SyncScope& b) {
   if (a.loop == nullptr || b.loop == nullptr) return a.loop == b.loop;
   const auto& ar = a.loop->GetRanges();
@@ -696,9 +740,9 @@ bool EventWaitCovers(const AST::Wait& wait, const AST::CompletionWait& insert,
 
   for (const auto& target : wait.GetTargets()) {
     if (target == nullptr) continue;
-    // A future wait is not an event wait. If the name also appears as an async
-    // future, prefer the future interpretation and let the future-wait fold
-    // handle it; this avoids treating a same-named event as covered.
+    // A future wait is not an event wait. If the name also appears as an
+    // async future, prefer the future interpretation and let the future-wait
+    // fold handle it; this avoids treating a same-named event as covered.
     auto id = AST::GetIdentifier(*target);
     if (id && async_futures.count(UnScopedExpr(id->name)) != 0) continue;
     const std::string key = PSTR(target);
@@ -794,7 +838,8 @@ void CollectGuaranteedLoops(const AST::Node* n,
   if (auto* w = dyn_cast<AST::WithBlock>(n)) {
     // A normalized `with k in N` loop may still be represented by the
     // WithBlock itself (the loop body is its statement list), so treat a
-    // non-empty with-clause as a loop candidate as well as scanning inside it.
+    // non-empty with-clause as a loop candidate as well as scanning inside
+    // it.
     if (w->withins && w->withins->Count() > 0) loops.push_back(w);
     if (w->GetBody())
       for (size_t i = 0; i < w->GetBody()->Count(); ++i)
@@ -1034,44 +1079,97 @@ void SyncRecovery::RunRecovery() {
         }
         dbgs() << "\n";
       }
-      if (!g) {
-        // Ordinary, sequential reuse has no phase graph. Use the statement
-        // preorder and stop at the first later access to the same slot.
-        // This is a conservative direct-transition search for code without
-        // inthreads phases.
-        for (size_t i = 0; i < slot.size(); ++i) {
-          const auto& a = slot[i];
-          for (size_t j = 0; j < slot.size(); ++j) {
-            if (i == j) continue;
-            const auto& b = slot[j];
-            bool found = false;
-            for (size_t k = 0; k < po.size(); ++k) {
-              const AST::Node* s = po[k];
-              if (s == nullptr || isa<LivenessAnalyzer::ScopeEnd>(s)) continue;
-              if (!MentionsBuffer(s, a.buffer_id)) continue;
-              // Find the first later access to the slot by another tenant.
-              for (size_t l = k + 1; l < po.size(); ++l) {
-                const AST::Node* t = po[l];
-                if (t == nullptr || isa<LivenessAnalyzer::ScopeEnd>(t))
-                  continue;
-                bool touches = false;
-                for (const auto& u : slot)
-                  if (MentionsBuffer(t, u.buffer_id)) {
-                    touches = true;
-                    break;
-                  }
-                if (!touches) continue;
-                if (MentionsBuffer(t, b.buffer_id)) {
-                  found = true;
-                  ++total_handovers_;
-                  dbgs() << "    handover " << UnScopedExpr(a.buffer_id)
-                         << " -> " << UnScopedExpr(b.buffer_id)
-                         << " [liveness-free]\n";
-                }
-                break;
-              }
-              if (found) break;
+      bool use_sequential = !g && !ctx.has_control_flow;
+      if (g && !ctx.has_control_flow) {
+        use_sequential = true;
+        for (const auto& phases : phase_lists)
+          if (!phases.empty()) use_sequential = false;
+      }
+      if (use_sequential) {
+        BufferAccessLog saved_access_log = CCtx().GetBufferAccessLog();
+        BufferAccessAnalyzer access_analyzer;
+        access_analyzer.RunOnProgram(*root_);
+        std::set<std::string> slot_buffers;
+        for (const auto& tenant : slot) slot_buffers.insert(tenant.buffer_id);
+        std::vector<SequentialAccess> seq;
+        for (const auto& event : CCtx().GetBufferAccessLog().events) {
+          if (event.allocation || !slot_buffers.count(event.buffer)) continue;
+          std::string domain;
+          if (event.entity == AccessEntity::THREADS)
+            domain = event.kind == AccessKind::WRITE ? "GW" : "GR";
+          else
+            domain = event.kind == AccessKind::WRITE ? "EW" : "ER";
+          if (!seq.empty() && seq.back().stmt == event.stmt &&
+              seq.back().buffer == event.buffer)
+            seq.back().domains.insert(domain);
+          else
+            seq.push_back({event.stmt, event.buffer, {domain}});
+        }
+        CCtx().GetBufferAccessLog() = std::move(saved_access_log);
+        // Ordinary sequential reuse: start at each actual data access and stop
+        // at the first later access to any tenant of the slot. Unlike a
+        // declaration/wait scan, this preserves access directions and gives a
+        // concrete producer-side insertion frontier.
+        for (size_t k = 0; k < seq.size(); ++k) {
+          const AST::Node* s = seq[k].stmt;
+          const std::string& producer = seq[k].buffer;
+          const auto& a_domains = seq[k].domains;
+          if (!preorder_index_.count(s))
+            preorder_index_[s] = (int)(po.size() + k);
+          for (size_t l = k + 1; l < seq.size(); ++l) {
+            const std::string& receiver = seq[l].buffer;
+            if (receiver == producer) break;
+            const auto& b_domains = seq[l].domains;
+            ++total_handovers_;
+            dbgs() << "    handover " << UnScopedExpr(producer) << " -> "
+                   << UnScopedExpr(receiver) << " [liveness-free]";
+            auto obligations = DeriveObligations(a_domains, b_domains);
+            if (!obligations.empty()) {
+              dbgs() << " obligations:";
+              for (const auto& o : obligations)
+                dbgs() << " " << o.dep << "[" << o.pair << "](" << o.cls << ":"
+                       << o.primitive << ")";
             }
+            dbgs() << "\n";
+
+            int last_access = preorder_index_[s];
+            int last_engine_read = a_domains.count("ER") ? last_access : -1;
+            int last_engine_write = a_domains.count("EW") ? last_access : -1;
+            for (const auto& o : obligations) {
+              if (o.cls == "visibility")
+                AddInsert(s,
+                          AST::Make<AST::Fence>(
+                              s->LOC(), ParallelLevel::GROUP, Storage::SHARED,
+                              FenceOrder::ACQ_REL, FenceEntity::TMA),
+                          /*after=*/true, last_access);
+              if (o.cls != "completion") continue;
+              if (o.primitive.rfind("read-drain", 0) == 0) {
+                auto* dma = dyn_cast<AST::DMA>(s);
+                bool earlier_async_read = false;
+                for (size_t q = 0; q < k; ++q) {
+                  auto* prior = dyn_cast<AST::DMA>(seq[q].stmt);
+                  earlier_async_read |= prior != nullptr && prior->IsAsync() &&
+                                        seq[q].buffer == producer &&
+                                        seq[q].domains.count("ER");
+                }
+                bool can_self = dma != nullptr && !dma->IsAsync() &&
+                                last_engine_read >= 0 && !earlier_async_read;
+                AddInsert(s,
+                          AST::Make<AST::CompletionWait>(
+                              s->LOC(), FenceEntity::TMA,
+                              CompletionWaitKind::READ_DRAIN, 0),
+                          /*after=*/true, last_engine_read, producer, can_self);
+              } else if (o.primitive.rfind("P9:wait_group", 0) == 0) {
+                AddInsert(s,
+                          AST::Make<AST::CompletionWait>(
+                              s->LOC(), FenceEntity::TMA,
+                              CompletionWaitKind::FULL_DRAIN, 0),
+                          /*after=*/true, last_engine_write, producer);
+              }
+              // Engine-wait obligations are receiver/event bound and have no
+              // producer-side bulk-group insertion in the sequential path.
+            }
+            break;
           }
         }
         continue;
@@ -1086,34 +1184,21 @@ void SyncRecovery::RunRecovery() {
         for (size_t j = 0; j < slot.size(); ++j) {
           if (i == j || phase_lists[i].empty() || phase_lists[j].empty())
             continue;
-          int a_last = phase_lists[i].back();
-          int b_first = phase_lists[j].front();
-          if (!g->Reaches(a_last, b_first)) continue;
-          if (g->Reaches(phase_lists[j].back(), phase_lists[i].front()))
-            continue; // concurrent in both directions; not a handover
-          // Direct slot transition: no intermediate phase touches the slot.
-          // The search follows the HB reachability edges and stops at the
-          // first same-slot access by another tenant.
-          bool direct = true;
-          for (size_t k = 0; k < g->phases.size(); ++k) {
-            const auto& p = g->phases[k];
-            if (k <= static_cast<size_t>(a_last) ||
-                k >= static_cast<size_t>(b_first))
-              continue;
-            if (p.buffers_accessed.empty()) continue;
-            // Any access to a buffer assigned to this slot terminates the
-            // path; a direct handover contains no intermediate slot access.
-            bool touches_slot = false;
-            for (const auto& t : slot)
-              if (p.buffers_accessed.count(t.buffer_id)) {
-                touches_slot = true;
-                break;
-              }
-            if (!touches_slot) continue;
-            direct = false;
-            break;
+          // Choose a producer phase from which some HB path reaches this
+          // consumer before any other same-slot access. Prefer the latest
+          // such phase in preorder; it carries the producer-side frontier.
+          int a_last = -1, b_first = -1;
+          for (int ap : phase_lists[i]) {
+            if (ap <= a_last) continue;
+            for (int bp : phase_lists[j]) {
+              if (!g->Reaches(ap, bp)) continue;
+              if (!DirectPhaseTransition(*g, ap, bp, slot)) continue;
+              a_last = ap;
+              b_first = bp;
+              break;
+            }
           }
-          if (!direct) continue;
+          if (a_last < 0) continue;
 
           ++total_handovers_;
           bool hb_merged = false;

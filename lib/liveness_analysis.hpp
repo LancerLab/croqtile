@@ -397,6 +397,7 @@ public:
 
   struct HBGraph {
     std::vector<HBPhase> phases;
+    std::vector<std::vector<int>> successors;
     std::vector<std::vector<bool>> reachable;
     std::set<std::string> globally_live_bufs;
 

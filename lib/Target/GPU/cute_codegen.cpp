@@ -3979,6 +3979,8 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
   const DMALoweringDecision* dma_plan = DMAPlan::Lookup(&n);
   assert(dma_plan && "DMA plan must exist before CuteCodeGen emission");
   auto future_only = !n.future.empty();
+  bool tma_s2g_async_future =
+      future_only && std::getenv("CHOREO_TMA_S2G_ASYNC_FUTURE") != nullptr;
   auto event_only = dma_plan->is_async && n.HasEvent();
   assert(!(event_only && future_only) &&
          "event and future cannot be both present");
@@ -4052,7 +4054,18 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
     ds << ");\n";
     if (is_tma) {
       ds << d_indent << future_name << ".is_tma = true;\n";
-      ds << d_indent << future_name << ".set_atom(&" << cp_atom_name << ");\n";
+      const bool s2g_async_future = tma_s2g_async_future &&
+                                    f_sty->GetStorage() == Storage::SHARED &&
+                                    t_sty->GetStorage() == Storage::GLOBAL;
+      if (s2g_async_future) {
+        // Branch path: a TMA store future has bulk-group completion, not an
+        // mbarrier; wait() ignores the atom, so do not reference the
+        // (load-only) TMAAtom declaration.
+        ds << d_indent << future_name << ".is_tma_store = true;\n";
+      } else {
+        ds << d_indent << future_name << ".set_atom(&" << cp_atom_name
+           << ");\n";
+      }
       if (!n.future.empty()) tma_futures_.insert(InScopeName(n.future));
     } else if (is_async) {
       auto cp_atom_type = GetCopyAtomType(plan->atom, t_sty->ElementType());
@@ -5155,7 +5168,10 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
         }
       }
       ds << d_indent << "  cde::cp_async_bulk_commit_group();\n";
-      ds << d_indent << "  cde::cp_async_bulk_wait_group_read<0>();\n";
+      // Branch async S2G future path: leave the store in flight; the
+      // future's wait() emits the bulk-group read wait instead.
+      if (!tma_s2g_async_future)
+        ds << d_indent << "  cde::cp_async_bulk_wait_group_read<0>();\n";
       if (async_s2g_event)
         ds << d_indent << "  (void)" << ExprSTR(n.Event(), IsHost())
            << ".arrive();\n";

@@ -215,6 +215,10 @@ bool MemAnalyzer::Visit(AST::NamedVariableDecl& n) {
 }
 
 bool MemReuse::BeforeVisitImpl(AST::Node& n) {
+  if (!cur_dev_fname.empty() && df_ctxs.count(cur_dev_fname) &&
+      (isa<AST::ForeachBlock>(&n) || isa<AST::WithBlock>(&n) ||
+       isa<AST::IfElseBlock>(&n) || isa<AST::WhileBlock>(&n)))
+    DFCtx().has_control_flow = true;
   if (isa<AST::Program>(&n)) {
     CollectSharedAlignmentRequirements(n);
     Initialize();

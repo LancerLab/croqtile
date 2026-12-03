@@ -301,9 +301,13 @@ void TopoSortBB(
 // --- Happens-Before Graph Implementation ---
 
 void LivenessAnalyzer::HBGraph::AddEdge(int from, int to) {
+  size_t n = phases.size();
+  if ((size_t)from >= n || (size_t)to >= n) return;
   if (from >= 0 && to >= 0 && (size_t)from < reachable.size() &&
-      (size_t)to < reachable.size())
+      (size_t)to < reachable.size()) {
+    if (!reachable[from][to]) successors[from].push_back(to);
     reachable[from][to] = true;
+  }
 }
 
 void LivenessAnalyzer::HBGraph::ComputeTransitiveClosure() {
@@ -694,7 +698,8 @@ void LivenessAnalyzer::RecordHBBufferAccess(const std::string& sname,
   bool skip = caller && std::string(caller) == "skip";
   if (cur_hb_phase) {
     cur_hb_phase->buffers_accessed.insert(sname);
-    if (caller && !skip) cur_hb_phase->buffer_access_kinds[sname].insert(caller);
+    if (caller && !skip)
+      cur_hb_phase->buffer_access_kinds[sname].insert(caller);
   } else {
     cur_hb_state->globally_live_bufs.insert(sname);
   }
@@ -734,6 +739,7 @@ void LivenessAnalyzer::BuildHBGraph(const std::string& paraby_scope) {
 
   size_t n = graph.phases.size();
   graph.reachable.assign(n, std::vector<bool>(n, false));
+  graph.successors.assign(n, {});
 
   // Sequential edges: consecutive phases in the same WG.
   for (size_t i = 0; i + 1 < n; ++i) {

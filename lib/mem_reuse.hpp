@@ -80,6 +80,9 @@ private:
     // override proved them separated. Recorded during allocation; consumed
     // by the sync-recovery pass (handover candidates).
     std::vector<std::pair<std::string, std::string>> hb_overlapped_pairs;
+    // Sequential recovery may use preorder only for genuinely straight-line
+    // device regions; loops/conditionals require path-sensitive discovery.
+    bool has_control_flow = false;
     void SortBuffers() {
       for (auto& b : buffers) b.Sort();
       for (auto& b : dynamic_buffers) b.Sort();
