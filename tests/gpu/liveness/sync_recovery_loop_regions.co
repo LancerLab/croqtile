@@ -234,4 +234,26 @@ __co__ s32 [16, 16] loop_same_tenant_reset(s32 [16, 16] src) {
   return out;
 }
 
+// CHECK-LABEL: device function: ::loop_while_bypass
+// A while loop may execute zero times, unlike the fixed-trip loop above. aW
+// therefore reaches bW both through the body (via xW) and by bypassing it:
+// aW->xW, xW->bW, and aW->bW are all direct.
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}x{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}x{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+__co__ s32 [16, 16] loop_while_bypass(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    while (src.at(0, 0) > 0) {
+      shared s32 [16, 16] x;
+      x.at(0, 0) = src.at(0, 0);
+    }
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+  }
+  return out;
+}
+
 int main() { return 0; }
