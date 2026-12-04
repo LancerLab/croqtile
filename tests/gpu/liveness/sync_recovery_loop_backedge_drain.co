@@ -1,0 +1,50 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Same discovered graph as the generic hb_backedge tests, but t1 is read by a
+// synchronous TMA store. Discovery is unchanged while the obligation class
+// changes: t1(ER) -> next t0(GW) requires a read drain before the back-edge
+// trigger. KEEP is required because this synchronous copy self-discharges in
+// the default elimination arm.
+
+// CHECK: handover {{.*}}t0{{.*}} -> {{.*}}t1{{.*}} RAW[GW->ER](visibility:P6:fence.proxy.async)
+// CHECK: handover {{.*}}t1{{.*}} -> {{.*}}t0{{.*}} back-edge{{.*}}WAR[ER->GW](completion:read-drain(P9.read/P8))
+// CHECK: [sync-recovery] insert AST::CompletionWait {{before|after}} stmt
+// CHECK: if ((threadIdx.x == 128)) {
+// CHECK-NEXT: cde::cp_async_bulk_tensor_2d_shared_to_global
+// CHECK-NEXT: cde::cp_async_bulk_commit_group();
+// CHECK-NEXT: cde::cp_async_bulk_wait_group_read<0>();
+// CHECK-NEXT: }
+// CHECK-NEXT: cde::cp_async_bulk_wait_group_read<0>();
+// CHECK-NEXT: // trigger event(barrier) empty.at(__iv_k)
+
+__co__ s32 [16, 16] hb_backedge_drain(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    parallel q by 2 : group-4 {
+      shared event full[2], empty[2];
+      inthreads.async (q == 0) {
+        shared s32 [16, 16] t0;
+        foreach k in 2 {
+          wait empty.at(k);
+          t0.at(k, 0) = src.at(k, 0);
+          trigger full.at(k);
+        }
+      }
+      inthreads.async (q == 1) {
+        shared s32 [16, 16] t1;
+        foreach s in 2 {
+          trigger empty.at(s);
+        }
+        foreach k in 2 {
+          wait full.at(k);
+          tma.copy t1 => out;
+          trigger empty.at(k);
+        }
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+int main() { return 0; }

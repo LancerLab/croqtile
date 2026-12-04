@@ -3804,8 +3804,9 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
         auto oname = UnScopedName(item.name);
         if (item.attr != ParamAttr::GLOBAL_INPUT && item.IsReference())
           hs << h_indent << "choreo::abend_true(cudaMemcpy(" << oname
-             << ".data(), " << oname + "__device" << ", "
-             << UnScopedSizeExpr(*item.type) << ", cudaMemcpyDeviceToHost));\n";
+             << ".data(), " << oname + "__device"
+             << ", " << UnScopedSizeExpr(*item.type)
+             << ", cudaMemcpyDeviceToHost));\n";
       }
     }
 
@@ -3979,6 +3980,8 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
   const DMALoweringDecision* dma_plan = DMAPlan::Lookup(&n);
   assert(dma_plan && "DMA plan must exist before CuteCodeGen emission");
   auto future_only = !n.future.empty();
+  bool tma_s2g_async_future =
+      future_only && std::getenv("CHOREO_TMA_S2G_ASYNC_FUTURE") != nullptr;
   auto event_only = dma_plan->is_async && n.HasEvent();
   assert(!(event_only && future_only) &&
          "event and future cannot be both present");
@@ -4052,7 +4055,18 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
     ds << ");\n";
     if (is_tma) {
       ds << d_indent << future_name << ".is_tma = true;\n";
-      ds << d_indent << future_name << ".set_atom(&" << cp_atom_name << ");\n";
+      const bool s2g_async_future = tma_s2g_async_future &&
+                                    f_sty->GetStorage() == Storage::SHARED &&
+                                    t_sty->GetStorage() == Storage::GLOBAL;
+      if (s2g_async_future) {
+        // Branch path: a TMA store future has bulk-group completion, not an
+        // mbarrier; wait() ignores the atom, so do not reference the
+        // (load-only) TMAAtom declaration.
+        ds << d_indent << future_name << ".is_tma_store = true;\n";
+      } else {
+        ds << d_indent << future_name << ".set_atom(&" << cp_atom_name
+           << ");\n";
+      }
       if (!n.future.empty()) tma_futures_.insert(InScopeName(n.future));
     } else if (is_async) {
       auto cp_atom_type = GetCopyAtomType(plan->atom, t_sty->ElementType());
@@ -4211,11 +4225,10 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
           RemoveSuffix(f_buf_name, ".data()"), f_buf.second,
           f_sty->GetStorage(), f_sty->ElementType(), f_mds_shape, false,
           f_mds_offset, ValueSTR(f_stride, false, true), {}, false);
-      const auto t_mds =
-          GenTensorDecl(RemoveSuffix(t_buf_name, ".data()"), t_buf.second,
-                        t_sty->GetStorage(), t_sty->ElementType(), t_mds_shape,
-                        false, t_mds_offset, t_mds_stride_str, {},
-                        use_wgmma_layout_t, swizzle_mode);
+      const auto t_mds = GenTensorDecl(
+          RemoveSuffix(t_buf_name, ".data()"), t_buf.second,
+          t_sty->GetStorage(), t_sty->ElementType(), t_mds_shape, false,
+          t_mds_offset, t_mds_stride_str, {}, use_wgmma_layout_t, swizzle_mode);
       f_mds_name = f_mds.first;
       t_mds_name = t_mds.first;
       ds << f_mds.second;
@@ -4247,15 +4260,12 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
       ParallelLevel lvl = n.GetLevel();
       std::string guard;
       switch (lvl) {
-      case ParallelLevel::BLOCK:
-        guard = "if (__CHOREO_BLOCK_SINGLE__) ";
-        break;
+      case ParallelLevel::BLOCK: guard = "if (__CHOREO_BLOCK_SINGLE__) "; break;
       case ParallelLevel::GROUP:
       case ParallelLevel::GROUPx4:
         guard = "if (__CHOREO_GROUP_SINGLE__) ";
         break;
-      default:
-        break; // THREAD: every lane copies its own slice.
+      default: break; // THREAD: every lane copies its own slice.
       }
       if (!guard.empty()) {
         ds << d_indent << guard << "{\n";
@@ -4269,9 +4279,14 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
       // become visible across threads) or when it was guarded to run on a
       // subset of threads (block/group level): the other threads must wait
       // before consuming the result. It stays outside the guard so every
-      // thread reaches it.
-      if (to_or_from_shared || !guard.empty())
-        ds << d_indent << "__syncthreads();\n";
+      // thread reaches it. Group-scoped inside divergent group-4 branches:
+      // a CTA-scope barrier there deadlocks.
+      if (to_or_from_shared || !guard.empty()) {
+        if (NeedWarpSpecGroupX4SyncForCurrentScope())
+          EmitGroupX4Sync(ds, d_indent);
+        else
+          ds << d_indent << "__syncthreads();\n";
+      }
     };
 
     auto emit_tiled_copy = [&](const TiledCopyParams& params,
@@ -5154,7 +5169,10 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
         }
       }
       ds << d_indent << "  cde::cp_async_bulk_commit_group();\n";
-      ds << d_indent << "  cde::cp_async_bulk_wait_group_read<0>();\n";
+      // Branch async S2G future path: leave the store in flight; the
+      // future's wait() emits the bulk-group read wait instead.
+      if (!tma_s2g_async_future)
+        ds << d_indent << "  cde::cp_async_bulk_wait_group_read<0>();\n";
       if (async_s2g_event)
         ds << d_indent << "  (void)" << ExprSTR(n.Event(), IsHost())
            << ".arrive();\n";
@@ -7593,6 +7611,15 @@ bool CuteCodeGen::Visit(AST::Barrier& n) {
 bool CuteCodeGen::Visit(AST::Fence& n) {
   TraceEachVisit(n);
 
+  // Proxy fences publish the generic path to an async engine path; the
+  // memory space selects the scope (shared -> shared::cta).
+  if (n.GetEntity() == FenceEntity::DMA || n.GetEntity() == FenceEntity::TMA) {
+    if (n.GetMemory() != Storage::SHARED)
+      choreo_unreachable("only shared-memory proxy fences are emitted so far.");
+    ds << d_indent << "cde::fence_proxy_async_shared_cta();\n";
+    return true;
+  }
+
   // GPU fences always cover shared+global; visibility distinguishes the scope.
   //
   // The order axis selects between the two standalone fence forms CUDA
@@ -7626,6 +7653,31 @@ bool CuteCodeGen::Visit(AST::Fence& n) {
     // Full (acq_rel) fence, covering release / acquire / acq_rel.
     ds << d_indent
        << (cta_scope ? "__threadfence_block();\n" : "__threadfence();\n");
+  }
+
+  return true;
+}
+
+bool CuteCodeGen::Visit(AST::CompletionWait& n) {
+  TraceEachVisit(n);
+
+  // Bulk-group drains are the only completion primitive emitted so far. They
+  // refer to the executing thread's own committed copies, which is why the
+  // recovery pass places them on the issuing (producer) threads.
+  if (n.GetEngine() != FenceEntity::TMA && n.GetEngine() != FenceEntity::DMA)
+    choreo_unreachable(
+        "unsupported completion-wait engine: " + STR(n.GetEngine()) + ".");
+  switch (n.GetKind()) {
+  case CompletionWaitKind::READ_DRAIN:
+    ds << d_indent << "cde::cp_async_bulk_wait_group_read<" << n.GetPending()
+       << ">();\n";
+    break;
+  case CompletionWaitKind::FULL_DRAIN:
+    // libcu++ only exposes the read variant in cuda::device::experimental;
+    // the full-group drain lives in the PTX wrapper namespace.
+    ds << d_indent << "cuda::ptx::cp_async_bulk_wait_group(cuda::ptx::n32_t<"
+       << n.GetPending() << ">{});\n";
+    break;
   }
 
   return true;
@@ -8624,9 +8676,8 @@ bool CuteCodeGen::Visit(AST::WithIn& n) {
     auto m1 = cast<AST::Identifier>(n.GetMatchers()[0]);
     const std::string elem_prefix = n.with->name + "__elem__";
     const std::string iv_suffix =
-        m1->name.compare(0, elem_prefix.size(), elem_prefix) == 0
-            ? n.with->name
-            : m1->name;
+        m1->name.compare(0, elem_prefix.size(), elem_prefix) == 0 ? n.with->name
+                                                                  : m1->name;
     ssm.RemapDeviceSymbol(InScopeName(m1->name), "__iv_" + iv_suffix);
     ssm.RemapHostSymbol(InScopeName(m1->name), "__iv_" + iv_suffix);
     ssm.RemapDeviceSymbol(InScopeName(n.with->name), "__iv_" + iv_suffix);
@@ -10112,17 +10163,26 @@ void CuteCodeGen::EmitHostRuntimeCheck() {
     for (size_t i = 1; i < entries.size(); ++i) {
       auto& entry0 = entries[i - 1];
       auto& entry1 = entries[i];
+      std::string msg = "The shapes of the " + Ordinal(entry0.para_ordinal) +
+                        " parameter (dim: " + std::to_string(entry0.dim) +
+                        ") and the " + Ordinal(entry1.para_ordinal) +
+                        " parameter (dim: " + std::to_string(entry1.dim) +
+                        ") are inconsistent.";
       hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
          << " == " << entry1.elem_name;
-      hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
-         << " parameter (dim: " << entry0.dim << ") and the "
-         << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
-         << ") are inconsistent.\");\n";
+      hs << ", \"" << msg << "\");\n";
       ++stats.total;
       ++stats.shape_compat_total;
       ++stats.runtime_total;
       ++stats.shape_compat_runtime;
       ++stats.runtime_entry;
+      // Record in the safety ledger: these obligations are generated and
+      // materialized directly at codegen; parameter dims are host-visible
+      // scalars, hence scalar-symbolic dependence. Stats aggregation already
+      // happened (assert-site pass), so this does not double-count.
+      FCtx(fname).GetAssessor().RecordExternalObligation(
+          msg, location(), AssessOutcome::RUNTIME,
+          UsageType::ShapeCompatibility, AssessDependence::SCALAR_SYMBOLIC);
     }
   }
 
@@ -11346,7 +11406,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
               if (frag_apply_iv_map_.count(id->name)) {
                 AppendLinear(sbe::sym(frag_apply_iv_map_.at(id->name)));
               } else if (within_map.count(InScopeNameForRef(id->name)) &&
-                         within_map.at(InScopeNameForRef(id->name)).size() > 1) {
+                         within_map.at(InScopeNameForRef(id->name)).size() >
+                             1) {
                 auto ivs = within_map.at(InScopeNameForRef(id->name));
                 for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr)
                   AppendLinear(sbe::sym(*iv_itr));
@@ -11398,7 +11459,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
               if (frag_apply_iv_map_.count(id->name)) {
                 AppendOffset(sbe::sym(frag_apply_iv_map_.at(id->name)));
               } else if (within_map.count(InScopeNameForRef(id->name)) &&
-                         within_map.at(InScopeNameForRef(id->name)).size() > 1) {
+                         within_map.at(InScopeNameForRef(id->name)).size() >
+                             1) {
                 auto ivs = within_map.at(InScopeNameForRef(id->name));
                 for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr)
                   AppendOffset(sbe::sym(*iv_itr));
