@@ -348,7 +348,8 @@ std::vector<Obligation> DeriveObligations(const std::set<std::string>& a,
         if (!a_eng && !b_eng)
           emit("WAR", pair.c_str(), "ordering", "P1:sync-edge");
         else if (!a_eng && b_eng)
-          emit("WAR", pair.c_str(), "completion", "P1:before-reissue");
+          // P1 orders the next issue; it is not an engine completion wait.
+          emit("WAR", pair.c_str(), "ordering", "P1:issue-order");
         else if (a_eng && !b_eng)
           emit("WAR", pair.c_str(), "completion", "read-drain(P9.read/P8)");
         else

@@ -11,7 +11,7 @@
 // KEEP-NOT: cuda::ptx::cp_async_bulk_wait_group
 // KEEP: sig1.arrive
 
-// ELIDE-DAG: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](completion:P1:before-reissue)
+// ELIDE-DAG: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](ordering:P1:issue-order)
 // ELIDE-DAG: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAR[GR->GW](ordering:P1:sync-edge)
 // ELIDE-NOT: [sync-recovery] elide AST::CompletionWait
 // ELIDE: f.wait();
