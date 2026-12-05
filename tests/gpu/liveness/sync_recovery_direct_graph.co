@@ -1,0 +1,44 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Phase creation order is a, c, b, but the accepted HB chain is a -> b -> c.
+// Directness must follow graph paths, not the numeric phase interval.
+// Expected direct transitions: a -> b and b -> c. Never a -> c.
+
+// CHECK: slot @0 bytes [0, 64): 3 tenants
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}}
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}}
+
+__co__ s32 [16] out_of_order_transition(s32 [16] src) {
+  s32 [16] out;
+  parallel p by 1 : block {
+    parallel q by 3 : group-4 {
+      shared event ab;
+      shared event bc;
+      inthreads.async (q == 0) {
+        shared s32 [16] a;
+        a.at(0) = src.at(0);
+        out.at(0) = a.at(0);
+        trigger ab;
+      }
+      inthreads.async (q == 1) {
+        wait bc;
+        shared s32 [16] c;
+        c.at(0) = src.at(2);
+        out.at(2) = c.at(0);
+      }
+      inthreads.async (q == 2) {
+        wait ab;
+        shared s32 [16] b;
+        b.at(0) = src.at(1);
+        out.at(1) = b.at(0);
+        trigger bc;
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+
+int main() { return 0; }

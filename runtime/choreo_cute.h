@@ -555,6 +555,9 @@ struct future {
   void* md = nullptr; // metadata: optional structured sparsity metadata
 
   bool is_tma = false;
+  // Branch: a TMA shared->global store has bulk-group completion, not an
+  // mbarrier. Set only by the CHOREO_TMA_S2G_ASYNC_FUTURE codegen path.
+  bool is_tma_store = false;
 
   #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
   future_ring<6>* ring;
@@ -670,6 +673,16 @@ struct future {
 
   __device__ void wait_impl() {
   #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    if (is_tma_store) {
+    #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+      // A TMA store has bulk-group completion; there is no mbarrier to wait
+      // on. Used only by the branch runtime-arm path.
+      asm volatile("cp.async.bulk.wait_group.read 0;" ::: "memory");
+    #else
+      __co_abort__();
+    #endif
+      return;
+    }
     if (is_tma) {
       auto* tma_atom = ((TMAAtom*)atom);
     #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900

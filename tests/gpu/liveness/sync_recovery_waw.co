@@ -1,0 +1,50 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>/dev/null | FileCheck --check-prefix=KEEP %s
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=ELIDE %s
+//
+// Per-access directness: tenant a engine-writes the slot and then reads it
+// back. The read is the last access before tenant b's engine write, so the
+// direct pair is WAR[GR->EW], ordered before reissue; the earlier EW access is
+// terminated by a's own read and must not produce a WAW full drain.
+
+// KEEP: f.wait();
+// KEEP-NOT: cuda::ptx::cp_async_bulk_wait_group
+// KEEP: sig1.arrive
+
+// ELIDE: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](completion:P1:before-reissue)
+// ELIDE-NOT: [sync-recovery] elide AST::CompletionWait
+// ELIDE: f.wait();
+// ELIDE-NOT: cuda::ptx::cp_async_bulk_wait_group
+// ELIDE: sig1.arrive
+
+__co__ s32 [1, 16] reuse_waw(s32 [1, 16] src) {
+  s32 [1, 16] out;
+
+  parallel p by 1 : block {
+    parallel q by 2 : group-4 {
+      shared event sig1;
+
+      inthreads.async (q == 1) {
+        shared s32 [1, 16] a;
+        f = tma.copy.async src => a;
+        wait f;
+        out.at(0, 0) = a.at(0, 0);
+        trigger sig1;
+      }
+
+      inthreads.async (q == 0) {
+        wait sig1;
+        shared s32 [1, 16] b;
+        g = tma.copy.async src => b;
+        wait g;
+        out.at(0, 1) = b.at(0, 0);
+      }
+
+      sync.barrier : block;
+    }
+  }
+
+  return out;
+}
+
+int main() { return 0; }

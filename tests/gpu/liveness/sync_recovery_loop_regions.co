@@ -1,0 +1,259 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Independent oracle: for every loop, enumerate the first iteration and one
+// back-edge re-entry by hand. Expected pairs below come from those access
+// graphs, not from Table 2, a phase dump, or a visited-node dump.
+
+// CHECK-LABEL: device function: ::loop_backedge_direct
+// Iteration: bR -> aW. Back edge: aW -> bR (the consumer is the body entry).
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} back-edge{{.*}}RAW[GW->GR]
+__co__ s32 [16, 16] loop_backedge_direct(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] b;
+      out.at(k, 0) = b.at(k, 0);
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_backedge_nodes
+// Same graph as above, but two non-access nodes precede bR. A shortcut that
+// checks only the back edge's direct successor cannot find aW -> bR.
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} back-edge{{.*}}RAW[GW->GR]
+__co__ s32 [16, 16] loop_backedge_nodes(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      step = k + 1;
+      step2 = step + 1;
+      shared s32 [16, 16] b;
+      out.at(k, 0) = b.at(k, 0) + step2;
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_backreset
+// Body order is xW, cR, aW. Within one iteration xW->cR and cR->aW. The back
+// edge from aW re-enters at xW, so xW terminates the loop-carried path and
+// aW->cR must not be reported through xW.
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge
+// CHECK: handover {{.*}}x{{.*}} -> {{.*}}c{{.*}} RAW[GW->GR]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}x{{.*}} back-edge{{.*}}WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge
+__co__ s32 [16, 16] loop_backreset(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] x;
+      x.at(k, 0) = src.at(k, 0);
+      shared s32 [16, 16] c;
+      out.at(k, 0) = c.at(k, 0);
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_chain
+// cR -> xW -> aW in one iteration, then aW -> cR on the back edge.
+// cR -> aW is indirect and must be absent.
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}}
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}x{{.*}} WAR[GR->GW]
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}}
+// CHECK: handover {{.*}}x{{.*}} -> {{.*}}a{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}}
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge{{.*}}RAW[GW->GR]
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}}
+__co__ s32 [16, 16] loop_chain(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] c;
+      out.at(k, 0) = c.at(k, 0);
+      shared s32 [16, 16] x;
+      x.at(k, 0) = src.at(k, 0);
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_early_exit
+// Every path leaves the iteration before bW (break or continue), so aW does
+// not reach bW. bW is still an access and can reach aW only across the back
+// edge; that pair is expected, but aW->bW must be absent.
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}} back-edge{{.*}}WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+__co__ s32 [16, 16] loop_early_exit(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+      if (src.at(k, 0) > 0) {
+        break;
+      } else {
+        continue;
+      }
+      shared s32 [16, 16] b;
+      b.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_multiple_exits
+// cR -> (THEN aW | ELSE bW) -> back edge. Both producer exits stay pending.
+// Within one iteration: cR->aW and cR->bW. Re-entry: aW->cR and bW->cR.
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}b{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge{{.*}}RAW[GW->GR]
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} back-edge{{.*}}RAW[GW->GR]
+__co__ s32 [16, 16] loop_multiple_exits(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] c;
+      out.at(k, 0) = c.at(k, 0);
+      if (src.at(k, 0) > 0) {
+        shared s32 [16, 16] a;
+        a.at(k, 0) = src.at(k, 0);
+      } else {
+        shared s32 [16, 16] b;
+        b.at(k, 0) = src.at(k, 0);
+      }
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_nested
+// The inner loop has no slot access. Its exit successors must remain in the
+// search: bR -> aW within the outer iteration and aW -> bR across its back edge.
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} back-edge{{.*}}RAW[GW->GR]
+__co__ s32 [16, 16] loop_nested(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] b;
+      out.at(k, 0) = b.at(k, 0);
+      foreach j in 2 {
+        step = j + 1;
+        step2 = step + 1;
+      }
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_nested_exit
+// aW precedes an inner region with no slot access; cR follows that region.
+// Expanding the inner region must preserve its exit successors: aW->cR within
+// the outer iteration, and cR->aW on the outer back edge.
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} RAW[GW->GR]
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} back-edge{{.*}}WAR[GR->GW]
+__co__ s32 [16, 16] loop_nested_exit(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+      foreach j in 2 {
+        step = j + 1;
+        step2 = step + 1;
+      }
+      shared s32 [16, 16] c;
+      out.at(k, 0) = c.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_nonzero_no_bypass
+// aW; foreach { xW }; bW. The fixed-trip loop body always executes, so aW
+// cannot bypass xW: aW->xW and xW->bW are direct, aW->bW is not.
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}x{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK: handover {{.*}}x{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+__co__ s32 [16, 16] loop_nonzero_no_bypass(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    foreach k in 2 {
+      shared s32 [16, 16] x;
+      x.at(k, 0) = src.at(k, 0);
+    }
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_same_tenant_reset
+// cR -> cW -> aW in one iteration; aW -> cR on the back edge. The same-tenant
+// cW closes cR's path, so cR -> aW (WAR) must not leak through. Only cW -> aW
+// (WAW) is direct.
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} back-edge{{.*}}RAW[GW->GR]
+// CHECK-NOT: handover {{.*}}c{{.*}} -> {{.*}}a{{.*}} WAR[GR->GW]
+__co__ s32 [16, 16] loop_same_tenant_reset(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    foreach k in 2 {
+      shared s32 [16, 16] c;
+      out.at(k, 0) = c.at(k, 0);
+      c.at(k, 0) = src.at(k, 0);
+      shared s32 [16, 16] a;
+      a.at(k, 0) = src.at(k, 0);
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::loop_while_bypass
+// A while loop may execute zero times, unlike the fixed-trip loop above. aW
+// therefore reaches bW both through the body (via xW) and by bypassing it:
+// aW->xW, xW->bW, and aW->bW are all direct.
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}x{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}x{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+__co__ s32 [16, 16] loop_while_bypass(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    while (src.at(0, 0) > 0) {
+      shared s32 [16, 16] x;
+      x.at(0, 0) = src.at(0, 0);
+    }
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+  }
+  return out;
+}
+
+int main() { return 0; }

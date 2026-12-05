@@ -1,0 +1,60 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>/dev/null | FileCheck --check-prefix=KEEP %s
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=ELIDE %s
+//
+// Three tenants on one slot, chained by two signals. Each producer reads back
+// the slot after its engine write, so the direct transition uses the latest
+// generic read: a -> b is WAR[GR->EW] before reissue and b -> c is
+// WAR[GR->GW] ordering. Neither needs a bulk-group drain.
+
+// KEEP: f.wait();
+// KEEP-NOT: cuda::ptx::cp_async_bulk_wait_group
+// KEEP: sig1.arrive
+
+// ELIDE-DAG: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->EW](completion:P1:before-reissue)
+// ELIDE-DAG: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAR[GR->GW](ordering:P1:sync-edge)
+// ELIDE-NOT: [sync-recovery] elide AST::CompletionWait
+// ELIDE: f.wait();
+// ELIDE-NOT: cuda::ptx::cp_async_bulk_wait_group
+// ELIDE: sig1.arrive
+
+__co__ s32 [1, 16] reuse_three(s32 [1, 16] src) {
+  s32 [1, 16] out;
+
+  parallel p by 1 : block {
+    parallel q by 3 : group-4 {
+      shared event sig1;
+      shared event sig2;
+
+      inthreads.async (q == 2) {
+        shared s32 [1, 16] a;
+        f = tma.copy.async src => a;
+        wait f;
+        out.at(0, 0) = a.at(0, 0);
+        trigger sig1;
+      }
+
+      inthreads.async (q == 1) {
+        wait sig1;
+        shared s32 [1, 16] b;
+        g = tma.copy.async src => b;
+        wait g;
+        out.at(0, 1) = b.at(0, 0);
+        trigger sig2;
+      }
+
+      inthreads.async (q == 0) {
+        wait sig2;
+        shared s32 [1, 16] c;
+        c.at(0, 0) = src.at(0, 0);
+        out.at(0, 2) = c.at(0, 0);
+      }
+
+      sync.barrier : block;
+    }
+  }
+
+  return out;
+}
+
+int main() { return 0; }
