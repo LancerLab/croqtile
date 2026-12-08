@@ -486,12 +486,29 @@ public:
 public:
   using LateNormBase::Visit;
 
+  // Scope levels inserted after early sema (the device-entry level PBFILL
+  // synthesizes) renumber the scoped names, so the buffer early sema recorded
+  // under the old name does not match the name computed here. A future is
+  // unique within its function, so fall back to the unscoped future name
+  // instead of trusting the whole scoped path.
+  bool HasRecordedBuffer(const std::string& future_name) {
+    const auto& fbi = FBInfo();
+    auto found = fbi.find(future_name);
+    if (found != fbi.end() && !found->second.buffer.empty()) return true;
+    const std::string suffix = "::" + UnScopedName(future_name);
+    for (const auto& item : fbi)
+      if (!item.second.buffer.empty() && item.first.size() > suffix.size() &&
+          item.first.compare(item.first.size() - suffix.size(), suffix.size(),
+                             suffix) == 0)
+        return true;
+    return false;
+  }
+
   bool Visit(AST::DMA& n) override {
     // associate a future with its only buffer
     if (!n.future.empty() && (n.operation == ".any")) {
       auto future_name = InScopeName(n.future);
-      auto& buf_info = FBInfo()[future_name];
-      if (buf_info.buffer.empty()) {
+      if (!HasRecordedBuffer(future_name)) {
         // the buffer does not exist
         auto sym_type = GetSymbolType(n.future);
         if (isa<PlaceHolderType>(sym_type)) {
