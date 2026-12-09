@@ -40,6 +40,16 @@ ValueItem ValueNumbering::GenValueItemFromValueNumber(const NumTy& valno) {
 }
 
 ValueItem ValueNumbering::GenValueItemFromSignature(const SignTy& input) {
+  if (input) {
+    auto it = value_item_cache.find(input.get());
+    if (it != value_item_cache.end()) return it->second;
+  }
+  auto result = GenValueItemFromSignatureCore(input);
+  if (input) value_item_cache.emplace(input.get(), result);
+  return result;
+}
+
+ValueItem ValueNumbering::GenValueItemFromSignatureCore(const SignTy& input) {
   auto sign = input;
   if (auto mss = MSign(sign); mss && mss->Count() == 1) sign = mss->At(0);
   if (!IsValid(sign)) choreo_unreachable("signature is invalid.");

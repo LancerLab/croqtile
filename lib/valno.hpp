@@ -939,7 +939,12 @@ public:
                                          const MultiSigns&, const MultiSigns&,
                                          bool = false);
 
+  // Canonical signatures are shared across the value-number table, so the
+  // same signature is expanded into an sbe value item from many different
+  // callers. Cache the expansion (signatures are immutable once built).
+  std::unordered_map<const Signature*, ValueItem> value_item_cache;
   ValueItem GenValueItemFromSignature(const SignTy&);
+  ValueItem GenValueItemFromSignatureCore(const SignTy&);
   ValueItem GenValueItemFromValueNumber(const NumTy&);
   const ValueList GenValueListFromSignature(const SignTy&);
   const ValueList GenValueListFromValueNumber(const NumTy&);
