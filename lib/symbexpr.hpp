@@ -361,7 +361,8 @@ inline static int64_t IsAssociative(OpCode op) {
   return false;
 }
 
-class SymbolicExpression {
+class SymbolicExpression
+    : public std::enable_shared_from_this<SymbolicExpression> {
 public:
   virtual ~SymbolicExpression() = default;
   virtual const std::string ToString(const std::string& = "") const = 0;
@@ -379,6 +380,14 @@ public:
   virtual void
   Apply(const std::function<void(const SymbolicExpression*)>& func) {
     func(this);
+  }
+
+  // Shared owner of this node, or null for a stack-allocated temporary (the
+  // compiler builds every expression with make_shared). Fold() uses it to
+  // return the node itself when folding changes nothing, which keeps the
+  // rewriter from allocating a structurally identical copy per query.
+  Operand sharedSelf() const {
+    return const_cast<SymbolicExpression*>(this)->weak_from_this().lock();
   }
 
 public:
@@ -464,7 +473,10 @@ public:
 public:
   bool IsLeaf() const override { return true; }
   Operand Clone() const override { return nil(); };
-  Operand Fold() const override { return Clone(); }
+  Operand Fold() const override {
+    if (auto self = sharedSelf()) return self;
+    return Clone();
+  }
   Operand Reorder() const override { return Clone(); };
   Operand Normalize() const override { return Clone(); };
   Operand Reassociate() const override { return Clone(); };
@@ -586,7 +598,10 @@ public:
 public:
   bool IsLeaf() const override { return true; }
   Operand Clone() const override { return sym(symbol); }
-  Operand Fold() const override { return Clone(); }
+  Operand Fold() const override {
+    if (auto self = sharedSelf()) return self;
+    return Clone();
+  }
   Operand Reorder() const override { return Clone(); };
   Operand Normalize() const override { return Clone(); };
   Operand Reassociate() const override { return Clone(); };
@@ -597,6 +612,17 @@ private:
 public:
   __UDT_TYPE_INFO__(SymbolicExpression, SymbolicValue)
 };
+
+// True when Fold() left an operand unchanged: either the very same node, or
+// an equal leaf. Mutable leaves (numbers, booleans) are cloned by Fold() so a
+// folded result keeps its snapshot value after SetValue(), hence the leaf
+// comparison. Compound nodes are only ever reused by identity.
+inline bool SameWhenFolded(const Operand& folded, const Operand& original) {
+  if (folded.get() == original.get()) return true;
+  if (!folded || !original) return false;
+  if (!folded->IsLeaf() || !original->IsLeaf()) return false;
+  return *folded == *original;
+}
 
 class UnaryOperation : public HashedExpression,
                        public TypeIDProvider<UnaryOperation> {
@@ -661,6 +687,8 @@ public:
       if (op == OpCode::NOT) return bl(!bv->Value());
     } else if (auto bo = dyn_cast<BinaryOperation>(simplified)) {
     }
+    if (simplified.get() == oprd.get())
+      if (auto self = sharedSelf()) return self;
     return std::make_shared<UnaryOperation>(op, simplified);
   }
 
@@ -706,12 +734,17 @@ private:
   // per node, which is what made Normalize() quadratic/exponential.
   mutable Operand reorder_cache = nullptr;
   mutable Operand reassoc_cache = nullptr;
+  // Fold() found nothing to change and returns the node itself. The node is
+  // deliberately not stored in fold_cache: that would keep a shared_ptr to
+  // itself alive.
+  mutable bool fold_self = false;
 
   void invalidateDerivedCaches() const override {
     normalized_cache.reset();
     fold_cache.reset();
     reorder_cache.reset();
     reassoc_cache.reset();
+    fold_self = false;
     high_rank_cache_valid = false;
   }
 
@@ -820,8 +853,14 @@ public:
 
   Operand Fold() const override {
     refreshCaches();
-    if (!fold_cache) fold_cache = FoldImpl();
-    return fold_cache;
+    if (fold_cache) return fold_cache;
+    if (fold_self) return sharedSelf();
+    auto folded = FoldImpl();
+    if (folded.get() == static_cast<const SymbolicExpression*>(this))
+      fold_self = true;
+    else
+      fold_cache = folded;
+    return folded;
   }
 
 private:
@@ -975,6 +1014,11 @@ private:
     // x - x = 0
     if (op == OpCode::SUBTRACT && *simplifiedLeft == *simplifiedRight)
       return sbe::nu(0);
+
+    // Nothing changed: reuse this node instead of allocating a copy.
+    if (SameWhenFolded(simplifiedLeft, left) &&
+        SameWhenFolded(simplifiedRight, right))
+      if (auto self = sharedSelf()) return self;
 
     // If no simplification possible, return a new binary operation
     return std::make_shared<BinaryOperation>(op, simplifiedLeft,
@@ -1191,11 +1235,14 @@ private:
   // results so consumers never re-expand a shared subexpression.
   mutable Operand reorder_cache = nullptr;
   mutable Operand reassoc_cache = nullptr;
+  // See BinaryOperation::fold_self.
+  mutable bool fold_self = false;
 
   void invalidateDerivedCaches() const override {
     fold_cache.reset();
     reorder_cache.reset();
     reassoc_cache.reset();
+    fold_self = false;
     high_rank_cache_valid = false;
   }
 
@@ -1288,8 +1335,14 @@ public:
 
   Operand Fold() const override {
     refreshCaches();
-    if (!fold_cache) fold_cache = FoldImpl();
-    return fold_cache;
+    if (fold_cache) return fold_cache;
+    if (fold_self) return sharedSelf();
+    auto folded = FoldImpl();
+    if (folded.get() == static_cast<const SymbolicExpression*>(this))
+      fold_self = true;
+    else
+      fold_cache = folded;
+    return folded;
   }
 
 private:
@@ -1327,6 +1380,10 @@ private:
         if (lbool->IsFalse()) return uop(OpCode::NOT, npred)->Normalize();
       }
     }
+
+    if (SameWhenFolded(npred, pred) && SameWhenFolded(nl, left) &&
+        SameWhenFolded(nr, right))
+      if (auto self = sharedSelf()) return self;
 
     return sel(npred, nl, nr);
   }
