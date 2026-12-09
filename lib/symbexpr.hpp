@@ -613,11 +613,11 @@ public:
   __UDT_TYPE_INFO__(SymbolicExpression, SymbolicValue)
 };
 
-// True when Fold() left an operand unchanged: either the very same node, or
-// an equal leaf. Mutable leaves (numbers, booleans) are cloned by Fold() so a
-// folded result keeps its snapshot value after SetValue(), hence the leaf
+// True when a rewrite left an operand unchanged: either the very same node,
+// or an equal leaf. Mutable leaves (numbers, booleans) are cloned by Fold() so
+// a folded result keeps its snapshot value after SetValue(), hence the leaf
 // comparison. Compound nodes are only ever reused by identity.
-inline bool SameWhenFolded(const Operand& folded, const Operand& original) {
+inline bool SameNode(const Operand& folded, const Operand& original) {
   if (folded.get() == original.get()) return true;
   if (!folded || !original) return false;
   if (!folded->IsLeaf() || !original->IsLeaf()) return false;
@@ -734,10 +734,12 @@ private:
   // per node, which is what made Normalize() quadratic/exponential.
   mutable Operand reorder_cache = nullptr;
   mutable Operand reassoc_cache = nullptr;
-  // Fold() found nothing to change and returns the node itself. The node is
-  // deliberately not stored in fold_cache: that would keep a shared_ptr to
-  // itself alive.
+  // Fold()/Reorder() found nothing to change and returned the node itself.
+  // The node is deliberately not stored in the cache: that would keep a
+  // shared_ptr to itself alive.
   mutable bool fold_self = false;
+  mutable bool reorder_self = false;
+  mutable bool reassoc_self = false;
 
   void invalidateDerivedCaches() const override {
     normalized_cache.reset();
@@ -745,6 +747,8 @@ private:
     reorder_cache.reset();
     reassoc_cache.reset();
     fold_self = false;
+    reorder_self = false;
+    reassoc_self = false;
     high_rank_cache_valid = false;
   }
 
@@ -1016,8 +1020,7 @@ private:
       return sbe::nu(0);
 
     // Nothing changed: reuse this node instead of allocating a copy.
-    if (SameWhenFolded(simplifiedLeft, left) &&
-        SameWhenFolded(simplifiedRight, right))
+    if (SameNode(simplifiedLeft, left) && SameNode(simplifiedRight, right))
       if (auto self = sharedSelf()) return self;
 
     // If no simplification possible, return a new binary operation
@@ -1047,8 +1050,23 @@ public:
 
   Operand Reassociate() const override {
     refreshCaches();
-    if (!reassoc_cache) reassoc_cache = ReassociateImpl();
-    return reassoc_cache;
+    if (reassoc_cache) return reassoc_cache;
+    if (reassoc_self) return sharedSelf();
+    auto reassociated = ReassociateImpl();
+    if (reassociated.get() == static_cast<const SymbolicExpression*>(this))
+      reassoc_self = true;
+    else
+      reassoc_cache = reassociated;
+    return reassociated;
+  }
+
+  // Rebuilds the node with `l`/`r`, unless they are the current operands: the
+  // rewriter then hands back the node itself so Normalize()'s fixpoint check
+  // succeeds on pointer identity instead of walking both trees.
+  Operand ReuseIfUnchanged(const Operand& l, const Operand& r) const {
+    if (SameNode(l, left) && SameNode(r, right))
+      if (auto self = sharedSelf()) return self;
+    return std::make_shared<BinaryOperation>(op, l, r);
   }
 
 private:
@@ -1107,14 +1125,13 @@ private:
   }
 
   Operand ReassociateImpl() const {
-    if (left->IsLeaf() && right->IsLeaf()) return Clone();
+    if (left->IsLeaf() && right->IsLeaf()) return ReuseIfUnchanged(left, right);
 
     auto new_left = left->Reassociate();
     auto new_right = right->Reassociate();
-    if (!IsAssociative(op))
-      return std::make_shared<BinaryOperation>(op, new_left, new_right);
+    if (!IsAssociative(op)) return ReuseIfUnchanged(new_left, new_right);
     if (isa<TernaryOperation>(new_left) || isa<TernaryOperation>(new_right))
-      return std::make_shared<BinaryOperation>(op, new_left, new_right);
+      return ReuseIfUnchanged(new_left, new_right);
 
     if (new_left->IsLeaf()) {
       // pull the left-most operand of the right branch into the left one
@@ -1152,14 +1169,20 @@ private:
       }
     }
 
-    return std::make_shared<BinaryOperation>(op, new_left, new_right);
+    return ReuseIfUnchanged(new_left, new_right);
   }
 
 public:
   Operand Reorder() const override {
     refreshCaches();
-    if (!reorder_cache) reorder_cache = ReorderImpl();
-    return reorder_cache;
+    if (reorder_cache) return reorder_cache;
+    if (reorder_self) return sharedSelf();
+    auto reordered = ReorderImpl();
+    if (reordered.get() == static_cast<const SymbolicExpression*>(this))
+      reorder_self = true;
+    else
+      reorder_cache = reordered;
+    return reordered;
   }
 
 private:
@@ -1213,6 +1236,10 @@ private:
     }
 
     if (IsCommutative(op) && (*l < *r)) std::swap(l, r);
+
+    // Nothing moved: reuse this node instead of allocating a copy.
+    if (l.get() == left.get() && r.get() == right.get())
+      if (auto self = sharedSelf()) return self;
 
     return std::make_shared<BinaryOperation>(op, l, r);
   }
@@ -1381,8 +1408,7 @@ private:
       }
     }
 
-    if (SameWhenFolded(npred, pred) && SameWhenFolded(nl, left) &&
-        SameWhenFolded(nr, right))
+    if (SameNode(npred, pred) && SameNode(nl, left) && SameNode(nr, right))
       if (auto self = sharedSelf()) return self;
 
     return sel(npred, nl, nr);
