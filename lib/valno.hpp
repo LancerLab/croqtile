@@ -948,7 +948,12 @@ public:
   ValueItem GenValueItemFromValueNumber(const NumTy&);
   const ValueList GenValueListFromSignature(const SignTy&);
   const ValueList GenValueListFromValueNumber(const NumTy&);
+  // Cache for the reverse direction: the same sbe node is numbered from many
+  // callers. The key holds a reference so its address cannot be reused by a
+  // different node, and the stored hash guards against a mutated node.
+  std::unordered_map<ValueItem, std::pair<size_t, SignTy>> signature_cache;
   const SignTy ValueItemToSignature(const ValueItem&, bool = false);
+  const SignTy ValueItemToSignatureImpl(const ValueItem&, bool);
   const SignTy ValueListToSignature(const ValueList&, bool = true);
 
 public:

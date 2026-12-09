@@ -126,6 +126,20 @@ const ValueList ValueNumbering::GenValueListFromSignature(const SignTy& input) {
 // Note: it adds value numbers as necessary
 const SignTy ValueNumbering::ValueItemToSignature(const ValueItem& vi,
                                                   bool gen) {
+  const bool cacheable = gen && vi;
+  if (cacheable) {
+    auto it = signature_cache.find(vi);
+    if (it != signature_cache.end() && it->second.first == vi->Hash())
+      return it->second.second;
+  }
+  auto result = ValueItemToSignatureImpl(vi, gen);
+  if (cacheable)
+    signature_cache.emplace(vi, std::make_pair(vi->Hash(), result));
+  return result;
+}
+
+const SignTy ValueNumbering::ValueItemToSignatureImpl(const ValueItem& vi,
+                                                      bool gen) {
   if (VIIsNil(vi)) {
     return non_sn();
   } else if (auto iv = VIInt(vi)) {
