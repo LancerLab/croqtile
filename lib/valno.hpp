@@ -547,25 +547,68 @@ inline const ptr<NoneSign>& non_sn() {
   return instance;
 }
 
+// Signature interning: structurally equal signatures become the same object,
+// so the value-number table's std::equal_to<SignTy> hits its pointer fast path
+// instead of walking two trees. Interned nodes must never be mutated, which is
+// why a zero-operand OperationSign (the Append() build-as-you-go pattern) is
+// not interned.
+namespace detail {
+struct OpSignInternKey {
+  OpTy op;
+  std::vector<const Signature*> ops;
+  bool operator==(const OpSignInternKey& o) const {
+    return op == o.op && ops == o.ops;
+  }
+};
+struct OpSignInternKeyHash {
+  size_t operator()(const OpSignInternKey& k) const {
+    size_t seed = std::hash<OpTy>{}(k.op);
+    for (auto* p : k.ops) seed = HashCombine(seed, std::hash<const void*>{}(p));
+    return seed;
+  }
+};
+inline std::unordered_map<OpSignInternKey, SignTy, OpSignInternKeyHash>&
+OpSignPool() {
+  static std::unordered_map<OpSignInternKey, SignTy, OpSignInternKeyHash> pool;
+  return pool;
+}
+} // namespace detail
+
 // short-hands
 template <typename T>
 inline const ptr<ConstSign> c_sn(const T& v) {
   return std::make_shared<ConstSign>(v);
 }
 inline const ptr<SymbolSign> s_sn(const std::string& s) {
-  return std::make_shared<SymbolSign>(s);
+  static std::unordered_map<std::string, ptr<SymbolSign>> pool;
+  auto it = pool.find(s);
+  if (it != pool.end()) return it->second;
+  auto sign = std::make_shared<SymbolSign>(s);
+  pool.emplace(s, sign);
+  return sign;
 }
 template <typename... Args,
           typename = std::enable_if_t<(
               std::conjunction_v<std::is_same<std::decay_t<Args>, SignTy>...>)>>
 inline const ptr<OperationSign> o_sn(const Opcode& op, Args... ns) {
-  return std::make_shared<OperationSign>(op, ns...);
+  if constexpr (sizeof...(Args) == 0) {
+    // Callers may extend this object with Append(); keep it private.
+    return std::make_shared<OperationSign>(op);
+  } else {
+    detail::OpSignInternKey key{op, {ns.get()...}};
+    auto& pool = detail::OpSignPool();
+    auto it = pool.find(key);
+    if (it != pool.end()) return cast<OperationSign>(it->second);
+    auto sign = std::make_shared<OperationSign>(op, ns...);
+    pool.emplace(std::move(key), sign);
+    return sign;
+  }
 }
 template <typename... Args,
           typename = std::enable_if_t<(
               std::conjunction_v<std::is_same<std::decay_t<Args>, SignTy>...>)>>
 inline const ptr<OperationSign> o_sn(std::string_view op, Args... ns) {
-  return std::make_shared<OperationSign>(Opcode(op), ns...);
+  return o_sn(Opcode(op), ns...);
 }
 template <typename... Args,
           typename = std::enable_if_t<(
