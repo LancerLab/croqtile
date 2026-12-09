@@ -370,6 +370,10 @@ public:
   virtual bool IsSymbolic() const = 0;
   virtual size_t Hash() const = 0;
   virtual bool operator==(const SymbolicExpression&) const = 0;
+  // Highest-ranked symbol name inside this subtree. It is only used to
+  // canonicalize the operands of commutative operators. Nodes prime it from
+  // their children when constructed, so comparisons never walk a subtree.
+  virtual std::string HighRank() const { return {}; }
   virtual bool IsLeaf() const = 0;
   virtual bool Computable() const = 0;
   virtual void
@@ -576,6 +580,7 @@ public:
   }
 
   const std::string Value() const { return symbol; }
+  std::string HighRank() const override { return symbol; }
   size_t Hash() const override { return std::hash<std::string>{}(Value()); }
 
 public:
@@ -598,6 +603,15 @@ class UnaryOperation : public HashedExpression,
 private:
   OpCode op;
   Operand oprd;
+  // Reorder()/Reassociate() are Clone(); cache the pure results so repeated
+  // queries on a shared node do not re-expand its subtree.
+  mutable Operand reorder_cache = nullptr;
+  mutable Operand reassoc_cache = nullptr;
+
+  void invalidateDerivedCaches() const override {
+    reorder_cache.reset();
+    reassoc_cache.reset();
+  }
 
 public:
   UnaryOperation(OpCode op, const Operand& o) : op(op), oprd(o) {
@@ -661,8 +675,16 @@ public:
     return std::make_shared<UnaryOperation>(op, simplified);
   }
 
-  Operand Reassociate() const override { return Clone(); }
-  Operand Reorder() const override { return Clone(); }
+  Operand Reassociate() const override {
+    refreshCaches();
+    if (!reassoc_cache) reassoc_cache = Clone();
+    return reassoc_cache;
+  }
+  Operand Reorder() const override {
+    refreshCaches();
+    if (!reorder_cache) reorder_cache = Clone();
+    return reorder_cache;
+  }
 
 public:
   __UDT_TYPE_INFO__(SymbolicExpression, UnaryOperation)
@@ -678,10 +700,18 @@ private:
   // Memoize Fold() between numeric mutations to avoid repeatedly rebuilding
   // the same folded tree from Compare()/GetHighRankString().
   mutable Operand fold_cache = nullptr;
+  // Reorder()/Reassociate() rebuild the whole subtree. Both are pure, so their
+  // results can be reused for every query on the same node; without this the
+  // consumers rebuild (and on shared subexpressions re-expand) the tree once
+  // per node, which is what made Normalize() quadratic/exponential.
+  mutable Operand reorder_cache = nullptr;
+  mutable Operand reassoc_cache = nullptr;
 
   void invalidateDerivedCaches() const override {
     normalized_cache.reset();
     fold_cache.reset();
+    reorder_cache.reset();
+    reassoc_cache.reset();
     high_rank_cache_valid = false;
   }
 
@@ -698,6 +728,13 @@ public:
         right = nu(-rn->Value());
       }
     }
+    // Prime the ordering key from the children: the nodes Fold() builds are
+    // constructed from already folded operands, so this is the same rank the
+    // historical (fold-based) GetHighRankString() produced, without folding.
+    const auto lr = left->HighRank();
+    const auto rr = right->HighRank();
+    high_rank_cache = (lr > rr) ? lr : rr;
+    high_rank_cache_valid = true;
   }
 
   const std::string ToString(const std::string& suffix = "") const override {
@@ -726,6 +763,8 @@ public:
   }
 
   bool operator==(const SymbolicExpression& expr) const override {
+    if (this == &expr) return true;
+    if (Hash() != expr.Hash()) return false;
     if (auto se = dyn_cast<BinaryOperation>(&expr))
       if (se->op == op && (*se->left == *left) && (*se->right == *right))
         return true;
@@ -751,6 +790,29 @@ public:
   // Memoized GetHighRankString() result, invalidated on numeric mutations.
   mutable std::string high_rank_cache;
   mutable bool high_rank_cache_valid = false;
+
+  // Highest-ranked symbol name in the folded subtree; kept identical to the
+  // historical GetHighRankString() so the canonical order (and the fixpoint
+  // Normalize() converges to) does not change. The result is cached per node,
+  // and Reorder()/Reassociate() results are cached too, so repeated
+  // comparisons are O(1).
+  std::string HighRank() const override {
+    refreshCaches();
+    if (high_rank_cache_valid) return high_rank_cache;
+    std::string hrs;
+    // Symbolic leaves report their name, compound nodes their own rank, and
+    // every other kind contributes nothing -- the same set the historical
+    // GetHighRankString() walked.
+    auto consider = [&hrs](const Operand& o) {
+      const auto v = o->HighRank();
+      hrs = (hrs > v) ? hrs : v;
+    };
+    consider(left->Fold());
+    consider(right->Fold());
+    high_rank_cache = hrs;
+    high_rank_cache_valid = true;
+    return high_rank_cache;
+  }
 
   Operand Clone() const override {
     return std::make_shared<BinaryOperation>(op, left->Clone(), right->Clone());
@@ -940,99 +1002,124 @@ public:
   }
 
   Operand Reassociate() const override {
+    refreshCaches();
+    if (!reassoc_cache) reassoc_cache = ReassociateImpl();
+    return reassoc_cache;
+  }
+
+private:
+  // Rebuild `node`'s spine with its left-most operand removed. Returns the
+  // rebuilt subtree (nullptr when the shape does not match) and reports the
+  // removed operand through `removed`. Unlike the old in-place rotation this
+  // never mutates a node, so the result can be cached and shared.
+  static Operand RemoveLeftMost(const Operand& node, OpCode opc,
+                                Operand& removed) {
+    auto b = dyn_cast<BinaryOperation>(node);
+    if (!b || b->op != opc) return nullptr;
+    if (b->left->IsLeaf()) {
+      removed = b->left;
+      return b->right;
+    }
+    Operand sub;
+    auto nl = RemoveLeftMost(b->left, opc, sub);
+    if (!nl) return nullptr;
+    removed = sub;
+    return std::make_shared<BinaryOperation>(opc, nl, b->right);
+  }
+
+  // Mirror of RemoveLeftMost for the right-most operand.
+  static Operand RemoveRightMost(const Operand& node, OpCode opc,
+                                 Operand& removed) {
+    auto b = dyn_cast<BinaryOperation>(node);
+    if (!b || b->op != opc) return nullptr;
+    if (b->right->IsLeaf()) {
+      removed = b->right;
+      return b->left;
+    }
+    Operand sub;
+    auto nr = RemoveRightMost(b->right, opc, sub);
+    if (!nr) return nullptr;
+    removed = sub;
+    return std::make_shared<BinaryOperation>(opc, b->left, nr);
+  }
+
+  // Rebuild `node`'s spine with its left-most operand replaced by `repl`,
+  // reporting the replaced operand through `old`.
+  static Operand
+  ReplaceLeftMost(const Operand& node, OpCode opc,
+                  const std::function<Operand(const Operand&)>& repl,
+                  Operand& old) {
+    auto b = dyn_cast<BinaryOperation>(node);
+    if (!b || b->op != opc) return nullptr;
+    if (b->left->IsLeaf()) {
+      old = b->left;
+      return std::make_shared<BinaryOperation>(opc, repl(old), b->right);
+    }
+    Operand sub;
+    auto nl = ReplaceLeftMost(b->left, opc, repl, sub);
+    if (!nl) return nullptr;
+    old = sub;
+    return std::make_shared<BinaryOperation>(opc, nl, b->right);
+  }
+
+  Operand ReassociateImpl() const {
     if (left->IsLeaf() && right->IsLeaf()) return Clone();
 
     auto new_left = left->Reassociate();
     auto new_right = right->Reassociate();
-    auto new_bin = std::make_shared<BinaryOperation>(op, new_left, new_right);
-    if (!IsAssociative(op)) return new_bin;
+    if (!IsAssociative(op))
+      return std::make_shared<BinaryOperation>(op, new_left, new_right);
     if (isa<TernaryOperation>(new_left) || isa<TernaryOperation>(new_right))
-      return new_bin;
-
-    // find right-most and its parent
-    auto RightMostOfLeft = [this](const ptr<BinaryOperation>& n, OpCode opc)
-        -> std::tuple<std::shared_ptr<BinaryOperation>,
-                      std::shared_ptr<BinaryOperation>, Operand> {
-      if (n->left->IsLeaf()) return {nullptr, nullptr, nullptr};
-      auto nleft = cast<BinaryOperation>(n->left);
-      if (nleft->op != opc) return {nullptr, nullptr, nullptr};
-
-      // right-most and its parent and grandparent
-      ptr<BinaryOperation> pp_rmost = n;
-      ptr<BinaryOperation> p_rmost = nleft;
-      ptr<BinaryOperation> rmost = dyn_cast<BinaryOperation>(p_rmost->right);
-      while (rmost && (rmost->op == opc)) { // step down
-        pp_rmost = p_rmost;
-        p_rmost = rmost;
-        rmost = dyn_cast<BinaryOperation>(p_rmost->right);
-      }
-      return {pp_rmost, p_rmost, p_rmost->right};
-    };
-
-    // left-most and its parent and grandparent
-    auto LeftMostOfRight = [](const ptr<BinaryOperation>& n, OpCode opc)
-        -> std::tuple<std::shared_ptr<BinaryOperation>,
-                      std::shared_ptr<BinaryOperation>, Operand> {
-      if (n->right->IsLeaf()) return {nullptr, nullptr, nullptr};
-      auto nright = cast<BinaryOperation>(n->right);
-      if (nright->op != opc) return {nullptr, nullptr, nullptr};
-
-      ptr<BinaryOperation> pp_lmost = n;
-      ptr<BinaryOperation> p_lmost = nright;
-      ptr<BinaryOperation> lmost = dyn_cast<BinaryOperation>(p_lmost->left);
-      while (lmost && (lmost->op == opc)) { // step down
-        pp_lmost = p_lmost;
-        p_lmost = lmost;
-        lmost = dyn_cast<BinaryOperation>(p_lmost->left);
-      }
-      return {pp_lmost, p_lmost, p_lmost->left};
-    };
+      return std::make_shared<BinaryOperation>(op, new_left, new_right);
 
     if (new_left->IsLeaf()) {
-      auto [pp, p, l] = LeftMostOfRight(new_bin, op);
-      if (pp && p && l) {
-        if ((isa<NumericValue>(new_left) && isa<NumericValue>(l)) ||
-            (*new_left < *l)) {
-          new_bin->left =
-              std::make_shared<BinaryOperation>(op, new_left, l)->Fold();
-          if (pp == new_bin)
-            pp->right = p->right;
-          else
-            pp->left = p->right; // hoist the node
-        }
+      // pull the left-most operand of the right branch into the left one
+      Operand l;
+      auto rest = RemoveLeftMost(new_right, op, l);
+      if (rest && ((isa<NumericValue>(new_left) && isa<NumericValue>(l)) ||
+                   (*new_left < *l))) {
+        auto newl = std::make_shared<BinaryOperation>(op, new_left, l)->Fold();
+        return std::make_shared<BinaryOperation>(op, newl, rest);
       }
     } else if (new_right->IsLeaf()) {
-      auto [pp, p, r] = RightMostOfLeft(new_bin, op);
-      if (pp && p && r) {
-        if ((isa<NumericValue>(r) && isa<NumericValue>(new_right)) ||
-            (*r < *new_right)) {
-          new_bin->right =
-              std::make_shared<BinaryOperation>(op, r, new_right)->Fold();
-          if (pp == new_bin)
-            new_bin->left = p->left;
-          else
-            pp->right = p->left; // hoist the node
-        }
+      // pull the right-most operand of the left branch into the right one
+      Operand r;
+      auto rest = RemoveRightMost(new_left, op, r);
+      if (rest && ((isa<NumericValue>(r) && isa<NumericValue>(new_right)) ||
+                   (*r < *new_right))) {
+        auto newr = std::make_shared<BinaryOperation>(op, r, new_right)->Fold();
+        return std::make_shared<BinaryOperation>(op, rest, newr);
       }
     } else {
-      auto [ppl, pl, l] = LeftMostOfRight(new_bin, op);
-      auto [ppr, pr, r] = RightMostOfLeft(new_bin, op);
-      if (ppl && pl && l && ppr && pr && r) {
-        if ((isa<NumericValue>(r) && isa<NumericValue>(l)) || (*r < *l)) {
-          pl->left = std::make_shared<BinaryOperation>(op, r, l)
-                         ->Fold(); // move to the right branch
-          if (ppr == new_bin)
-            ppr->left = pr->left;
-          else
-            ppr->right = pr->left;
-        }
+      // exchange the right-most of the left branch with the left-most of the
+      // right branch
+      Operand r, l;
+      auto rest_left = RemoveRightMost(new_left, op, r);
+      if (rest_left) {
+        auto new_right2 = ReplaceLeftMost(
+            new_right, op,
+            [&](const Operand& lm) {
+              return std::make_shared<BinaryOperation>(op, r, lm)->Fold();
+            },
+            l);
+        if (new_right2 &&
+            ((isa<NumericValue>(r) && isa<NumericValue>(l)) || (*r < *l)))
+          return std::make_shared<BinaryOperation>(op, rest_left, new_right2);
       }
     }
 
-    return new_bin;
+    return std::make_shared<BinaryOperation>(op, new_left, new_right);
   }
 
+public:
   Operand Reorder() const override {
+    refreshCaches();
+    if (!reorder_cache) reorder_cache = ReorderImpl();
+    return reorder_cache;
+  }
+
+private:
+  Operand ReorderImpl() const {
     auto l = left->Reorder();
     auto r = right->Reorder();
 
@@ -1100,9 +1187,15 @@ private:
   // Memoize Fold() between numeric mutations to avoid repeatedly rebuilding
   // the same folded tree from Compare()/GetHighRankString().
   mutable Operand fold_cache = nullptr;
+  // Reorder()/Reassociate() rebuild the whole subtree; cache their pure
+  // results so consumers never re-expand a shared subexpression.
+  mutable Operand reorder_cache = nullptr;
+  mutable Operand reassoc_cache = nullptr;
 
   void invalidateDerivedCaches() const override {
     fold_cache.reset();
+    reorder_cache.reset();
+    reassoc_cache.reset();
     high_rank_cache_valid = false;
   }
 
@@ -1114,6 +1207,11 @@ public:
     CHOREO_SBE_STATS_INC(ternary_operation_created);
     // currently only support select
     assert(op == OpCode::SELECT);
+    // Prime the ordering key; the predicate has never participated in it.
+    const auto lr = left->HighRank();
+    const auto rr = right->HighRank();
+    high_rank_cache = (lr > rr) ? lr : rr;
+    high_rank_cache_valid = true;
   }
 
   const std::string ToString(const std::string& suffix = "") const override {
@@ -1134,6 +1232,8 @@ public:
   }
 
   bool operator==(const SymbolicExpression& expr) const override {
+    if (this == &expr) return true;
+    if (Hash() != expr.Hash()) return false;
     if (auto se = dyn_cast<TernaryOperation>(&expr))
       if (se->op == op && (*se->pred == *pred) && (*se->left == *left) &&
           (*se->right == *right))
@@ -1162,6 +1262,24 @@ public:
   // Memoized GetHighRankString() result, invalidated on numeric mutations.
   mutable std::string high_rank_cache;
   mutable bool high_rank_cache_valid = false;
+
+  std::string HighRank() const override {
+    refreshCaches();
+    if (high_rank_cache_valid) return high_rank_cache;
+    std::string hrs;
+    // Symbolic leaves report their name, compound nodes their own rank, and
+    // every other kind contributes nothing -- the same set the historical
+    // GetHighRankString() walked.
+    auto consider = [&hrs](const Operand& o) {
+      const auto v = o->HighRank();
+      hrs = (hrs > v) ? hrs : v;
+    };
+    consider(left->Fold());
+    consider(right->Fold());
+    high_rank_cache = hrs;
+    high_rank_cache_valid = true;
+    return high_rank_cache;
+  }
 
   Operand Clone() const override {
     return std::make_shared<TernaryOperation>(op, pred->Clone(), left->Clone(),
@@ -1252,8 +1370,16 @@ public:
     return sel(npred, nleft, nright);
   }
 
-  Operand Reassociate() const override { return Clone(); }
-  Operand Reorder() const override { return Clone(); }
+  Operand Reassociate() const override {
+    refreshCaches();
+    if (!reassoc_cache) reassoc_cache = Clone();
+    return reassoc_cache;
+  }
+  Operand Reorder() const override {
+    refreshCaches();
+    if (!reorder_cache) reorder_cache = Clone();
+    return reorder_cache;
+  }
 
 public:
   __UDT_TYPE_INFO__(SymbolicExpression, TernaryOperation)
@@ -1261,72 +1387,13 @@ public:
 
 namespace {
 
-inline std::string GetHighRankString(const TernaryOperation& t);
+// Kept for users/tests that query the rank string directly. Nodes compute it
+// lazily and cache it (see HighRank()), so this is O(1) after the first call.
 inline std::string GetHighRankString(const BinaryOperation& b) {
-  b.refreshCaches();
-  if (b.high_rank_cache_valid) return b.high_rank_cache;
-  std::string hrs;
-  if (auto sv = dyn_cast<SymbolicValue>(b.GetLeft()))
-    hrs = ((hrs > sv->Value()) ? hrs : sv->Value());
-  if (auto sv = dyn_cast<SymbolicValue>(b.GetRight()))
-    hrs = ((hrs > sv->Value()) ? hrs : sv->Value());
-
-  const Operand lf = b.GetLeft()->Fold();
-  const Operand rf = b.GetRight()->Fold();
-  if (auto sv = dyn_cast<BinaryOperation>(lf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  if (auto sv = dyn_cast<BinaryOperation>(rf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-
-  if (auto sv = dyn_cast<TernaryOperation>(lf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  if (auto sv = dyn_cast<TernaryOperation>(rf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  b.high_rank_cache = hrs;
-  b.high_rank_cache_valid = true;
-  return hrs;
+  return b.HighRank();
 }
-
 inline std::string GetHighRankString(const TernaryOperation& t) {
-  t.refreshCaches();
-  if (t.high_rank_cache_valid) return t.high_rank_cache;
-  std::string hrs;
-  // ternary: use the rank string of operands
-  if (auto sv = dyn_cast<SymbolicValue>(t.GetLeft()))
-    hrs = ((hrs > sv->Value()) ? hrs : sv->Value());
-  if (auto sv = dyn_cast<SymbolicValue>(t.GetRight()))
-    hrs = ((hrs > sv->Value()) ? hrs : sv->Value());
-
-  const Operand lf = t.GetLeft()->Fold();
-  const Operand rf = t.GetRight()->Fold();
-  if (auto sv = dyn_cast<BinaryOperation>(lf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  if (auto sv = dyn_cast<BinaryOperation>(rf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-
-  if (auto sv = dyn_cast<TernaryOperation>(lf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  if (auto sv = dyn_cast<TernaryOperation>(rf)) {
-    auto s = GetHighRankString(*sv);
-    hrs = ((hrs > s) ? hrs : s);
-  }
-  t.high_rank_cache = hrs;
-  t.high_rank_cache_valid = true;
-  return hrs;
+  return t.HighRank();
 }
 
 } // end anonymous namespace
@@ -1335,65 +1402,37 @@ inline std::string GetHighRankString(const TernaryOperation& t) {
 // Note: string follows an alphabet ordering, where 'a' > 'b'.
 inline int Compare(const SymbolicExpression& lhs,
                    const SymbolicExpression& rhs) {
-  auto l = lhs.Fold();
-  auto r = rhs.Fold();
-  if (isa<InvalidValue>(l)) {
-    return 0;
-  } else if (isa<NumericValue>(l)) {
-    if (isa<InvalidValue>(r)) {
-      return 0;
-    } else if (isa<NumericValue>(r))
-      return 0;
-    else if (isa<SymbolicValue>(r) || isa<BinaryOperation>(r) ||
-             isa<TernaryOperation>(r))
-      return -1;
-  } else if (isa<BooleanValue>(&lhs)) {
-    if (isa<InvalidValue>(r))
-      return 0;
-    else if (isa<BooleanValue>(r))
-      return 0;
-  } else if (auto ls = dyn_cast<SymbolicValue>(l)) {
-    if (isa<InvalidValue>(r)) { return 0; }
-    if (isa<NumericValue>(r))
-      return 1;
-    else if (auto rs = dyn_cast<SymbolicValue>(r))
-      return -ls->Value().compare(rs->Value());
-    else if (auto rb = dyn_cast<BinaryOperation>(r)) {
-      auto hrs = GetHighRankString(*rb);
-      return -ls->Value().compare(hrs);
-    } else if (auto rt = dyn_cast<TernaryOperation>(r)) {
-      auto hrs = GetHighRankString(*rt);
-      return -ls->Value().compare(hrs);
-    }
-  } else if (auto lb = dyn_cast<UnaryOperation>(l)) {
-    return Compare(*lb->GetOperand(), rhs);
-  } else if (auto lb = dyn_cast<BinaryOperation>(l)) {
-    auto hrs = GetHighRankString(*lb);
-    if (isa<InvalidValue>(r))
-      return 0;
-    else if (isa<NumericValue>(r))
-      return 1;
-    else if (auto rs = dyn_cast<SymbolicValue>(r))
-      return -hrs.compare(rs->Value());
-    else if (auto rb = dyn_cast<BinaryOperation>(r))
-      return -hrs.compare(GetHighRankString(*rb));
-    else if (auto rb = dyn_cast<TernaryOperation>(r))
-      return -hrs.compare(GetHighRankString(*rb));
-  } else if (auto lt = dyn_cast<TernaryOperation>(l)) {
-    auto hrs = GetHighRankString(*lt);
-    if (isa<InvalidValue>(r))
-      return 0;
-    else if (isa<NumericValue>(r))
-      return 1;
-    else if (auto rs = dyn_cast<SymbolicValue>(r))
-      return -hrs.compare(rs->Value());
-    else if (auto rb = dyn_cast<BinaryOperation>(r))
-      return -hrs.compare(GetHighRankString(*rb));
-    else if (auto rb = dyn_cast<TernaryOperation>(r))
-      return -hrs.compare(GetHighRankString(*rb));
+  // Unary values are transparent for ordering, as before.
+  if (auto lu = dyn_cast<UnaryOperation>(&lhs))
+    return Compare(*lu->GetOperand(), rhs);
+  if (auto ru = dyn_cast<UnaryOperation>(&rhs))
+    return Compare(lhs, *ru->GetOperand());
+
+  // InvalidValue compares equal to everything, as before.
+  if (isa<InvalidValue>(&lhs) || isa<InvalidValue>(&rhs)) return 0;
+
+  // Numbers sort before everything else, and have no order among themselves.
+  const bool lnum = isa<NumericValue>(&lhs);
+  const bool rnum = isa<NumericValue>(&rhs);
+  if (lnum || rnum) {
+    if (lnum && rnum) return 0;
+    return lnum ? -1 : 1;
   }
-  choreo_unreachable("unsupported value.");
-  return 0;
+  if (isa<BooleanValue>(&lhs) && isa<BooleanValue>(&rhs)) return 0;
+
+  // Symbols and compound expressions are ordered by the same key: a symbol by
+  // its name, a compound expression by the highest-ranked symbol name in its
+  // subtree. Using one shared key keeps the order consistent with the one the
+  // historical Fold()-based comparison produced, which Normalize()'s fixpoint
+  // loop depends on: mixing "all symbols sort first" with "compare by rank"
+  // makes Reorder()/Reassociate() flip two equivalent forms forever.
+  // HighRank() is primed bottom-up by the constructors, so this stays O(1)
+  // even for the fresh trees Reorder()/Reassociate() build.
+  auto ls = dyn_cast<SymbolicValue>(&lhs);
+  auto rs = dyn_cast<SymbolicValue>(&rhs);
+  const auto lkey = ls ? ls->Value() : lhs.HighRank();
+  const auto rkey = rs ? rs->Value() : rhs.HighRank();
+  return -lkey.compare(rkey);
 }
 
 inline bool operator<(const SymbolicExpression& lhs,
