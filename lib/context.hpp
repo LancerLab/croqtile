@@ -558,10 +558,13 @@ private:
   bool gen_debug_info = false;    // generate source-level debug information
   bool target_debug_info = false; // pass debug flags to target compilation
   bool diag_dma = false;          // diagnose DMA at runtime
-  bool loop_norm = false;         // enable loop normalization
-  bool no_vectorize = false;      // do not vectorize any foreach loop
-  bool no_map_hoist = false;      // do not hoist loop-invariant buffer.map
-  bool vectorize = false;         // enable loop vectorization
+  // A `#pragma croq dma_diagnosis` in the source. Unlike -dd this also forces
+  // the RAII future lowering, so the diagnosis covers the whole DMA lifetime.
+  bool diag_dma_directive = false;
+  bool loop_norm = false;    // enable loop normalization
+  bool no_vectorize = false; // do not vectorize any foreach loop
+  bool no_map_hoist = false; // do not hoist loop-invariant buffer.map
+  bool vectorize = false;    // enable loop vectorization
   size_t max_local_mem_capacity =
       0; // max local memory capacity per thread (0: use default)
   bool allow_local = false; // allow `local` (per-thread private stack) on
@@ -839,6 +842,7 @@ public:
     return debug_line_path_mode;
   }
   bool DMADiagnosis() const { return diag_dma; }
+  bool DMADiagnosisDirective() const { return diag_dma_directive; }
   bool LoopNorm() const { return loop_norm; }
   bool NoVectorize() const { return no_vectorize; }
   bool NoMapHoist() const { return no_map_hoist; }
@@ -908,6 +912,13 @@ public:
     debug_line_path_mode = mode;
   }
   void SetDMADiagnosis(bool value) { diag_dma = value; }
+  // Called by the preprocessor when the source asks for DMA diagnosis. The
+  // directive wins over every command-line option, so it enables the flag here
+  // and records that it must not be lowered away later.
+  void SetDMADiagnosisDirective(bool value) {
+    diag_dma_directive = value;
+    if (value) diag_dma = true;
+  }
   void SetLoopNorm(bool value) { loop_norm = value; }
   void SetNoVectorize(bool value) { no_vectorize = value; }
   void SetNoMapHoist(bool value) { no_map_hoist = value; }

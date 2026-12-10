@@ -109,6 +109,10 @@ protected:
   void HandleOneKernelLine(const std::string& line, bool handle_comment = true);
   void HandleOneChoreoLine(const std::string& line, bool handle_comment = true);
   bool IsPragmaCroqIntrinsic(const std::string& line) const;
+  // `#pragma croq dma_diagnosis` (alias: choreo). Handled here rather than in
+  // the parser because the flag has to be set before the target pipeline is
+  // planned, and because the line must not reach the host compiler.
+  bool IsPragmaDmaDiagnosis(const std::string& line) const;
   std::string TransformPragmaCroqIntrinsic(const std::string& line,
                                            bool register_global = true);
 

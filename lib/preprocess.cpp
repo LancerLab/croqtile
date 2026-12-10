@@ -802,6 +802,14 @@ void Preprocess::HandleOneUserLine(const std::string& line) {
   bool cur_cond = uc_condition_stack.empty() || uc_condition_stack.top();
   bool cur_skip = !uc_skip_stack.empty() && uc_skip_stack.top();
 
+  // DMA diagnosis is a file-scope request: it forces the RAII future lowering
+  // so the whole DMA lifetime is checked. Keep the line out of the host code.
+  if (IsPragmaDmaDiagnosis(bline)) {
+    if (cur_cond && !cur_skip) CCtx().SetDMADiagnosisDirective(true);
+    if (!uc_skip_line) output << "// #line " << line_num + 1 << "\n";
+    return;
+  }
+
   // Transform #pragma croq/choreo intrinsic prefix before other directives.
   if (IsPragmaCroqIntrinsic(bline)) {
     if (cur_cond && !cur_skip) {
@@ -1060,6 +1068,12 @@ void Preprocess::HandleOneKernelLine(const std::string& line,
   HandleOneUserLine(aline.substr(end_pos + 1));
 }
 
+bool Preprocess::IsPragmaDmaDiagnosis(const std::string& line) const {
+  // Match: #pragma croq dma_diagnosis or #pragma choreo dma_diagnosis
+  static const std::regex re(R"(^#pragma\s+(croq|choreo)\s+dma_diagnosis\s*$)");
+  return std::regex_match(line, re);
+}
+
 bool Preprocess::IsPragmaCroqIntrinsic(const std::string& line) const {
   // Match: #pragma croq intrinsic or #pragma choreo intrinsic
   static const std::regex re(R"(^#pragma\s+(croq|choreo)\s+intrinsic(\s|$))");
@@ -1212,6 +1226,17 @@ void Preprocess::HandleOneChoreoLine(const std::string& line,
   auto bline = std::regex_replace(line, std::regex("^\\s+|\\s+$"), "");
   bool cur_cond = co_condition_stack.empty() || co_condition_stack.top();
   bool cur_skip = !co_skip_stack.empty() && co_skip_stack.top();
+
+  // DMA diagnosis selects a whole-file lowering, so it is only meaningful
+  // outside every __co__ function.
+  if (IsPragmaDmaDiagnosis(bline)) {
+    errs() << "copp: in line " << line_num
+           << ": error: '#pragma croq dma_diagnosis' must be at file scope; "
+              "it selects the DMA lowering for the whole translation unit.\n";
+    // Match the other copp diagnostics: stop here rather than emitting a
+    // half-lowered translation unit.
+    abort();
+  }
 
   // Transform #pragma croq/choreo intrinsic prefix before other directives.
   if (IsPragmaCroqIntrinsic(bline)) {
