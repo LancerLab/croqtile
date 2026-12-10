@@ -2471,6 +2471,122 @@ bool CuteCodeGen::Visit(AST::ChoreoFunction& n) {
   return true;
 }
 
+const std::string CuteCodeGen::VectorTypeSTR(const ptr<Type>& ty) const {
+  auto vty = dyn_cast<VectorType>(ty);
+  assert(vty && "expecting a vector type.");
+  auto lanes = std::to_string(vty->ElemCount());
+  if (vty->ElemType() == BaseType::BOOL) return "choreo::mask<" + lanes + ">";
+  return std::string("choreo::simd<") + NameBaseType(vty->ElemType()) + ", " +
+         lanes + ">";
+}
+
+std::string CuteCodeGen::VectorLaneIndexSTR(const ptr<AST::Node>& index,
+                                            size_t lane) const {
+  ptr<AST::Node> ref = index;
+  if (auto expr = dyn_cast<AST::Expr>(index); expr && expr->IsReference())
+    ref = expr->GetReference();
+
+  if (auto vi = dyn_cast<AST::VectorIndex>(ref)) {
+    if (vi->IsSplat()) return OpExprSTR(vi->Start(), "", true, false);
+    if (vi->HasAffineArgs()) {
+      auto start = OpExprSTR(vi->Start(), "", true, false);
+      auto stride = OpExprSTR(vi->Stride(), "", true, false);
+      return "(" + start + ") + " + std::to_string(lane) + " * (" + stride +
+             ")";
+    }
+    return std::to_string(lane);
+  }
+
+  auto value = OpExprSTR(index, "", true, false);
+  if (isa<VectorType>(NodeType(*index)))
+    return value + "[" + std::to_string(lane) + "]";
+  return value;
+}
+
+size_t
+CuteCodeGen::VectorMemoryLaneCount(const AST::DataAccess& address) const {
+  for (const auto& index : address.GetIndices())
+    if (auto vty = dyn_cast<VectorType>(NodeType(*index)))
+      return vty->ElemCount();
+  return 0;
+}
+
+std::string CuteCodeGen::VectorMemoryAddressSTR(const AST::DataAccess& address,
+                                                size_t lane) const {
+  if (address.AccessArrayElement())
+    choreo_unreachable("explicit vector span-array access is not supported.");
+
+  auto sty = GetSpannedType(GetSymbolType(address.GetDataName()));
+  assert(sty && "explicit vector memory requires a spanned buffer.");
+  auto base = "(" + std::string(NameBaseType(sty->ElementType())) + " *)" +
+              OpExprSTR(address.data, "+", true, false);
+  const auto& strides = sty->GetStrides();
+  assert(strides.size() == address.GetIndices().size() &&
+         "explicit vector memory requires one stride per address coordinate.");
+
+  std::ostringstream offset;
+  size_t dim = 0;
+  for (const auto& index : address.GetIndices()) {
+    auto value = VectorLaneIndexSTR(index, lane);
+    auto stride = strides[dim];
+    if (!sbe::ceq(stride, sbe::nu(1)))
+      offset << " + (" << value << ") * " << ValueSTR(stride);
+    else
+      offset << " + (" << value << ")";
+    ++dim;
+  }
+  return "(" + base + offset.str() + ")";
+}
+
+std::string CuteCodeGen::VectorMemoryLoadSTR(AST::VectorMemory& memory) const {
+  assert(memory.IsLoad() && "expecting a vector load.");
+  auto vty = dyn_cast<VectorType>(NodeType(memory));
+  if (!vty) choreo_unreachable("explicit vector load without a vector type.");
+  auto lanes = VectorMemoryLaneCount(*memory.Address());
+  if (!lanes || lanes != vty->ElemCount())
+    choreo_unreachable("explicit vector load lane count mismatch.");
+
+  std::ostringstream oss;
+  oss << "choreo::simd<" << NameBaseType(vty->ElemType()) << ", " << lanes
+      << ">{{";
+  for (size_t lane = 0; lane < lanes; ++lane) {
+    if (lane) oss << ", ";
+    oss << "*(" << VectorMemoryAddressSTR(*memory.Address(), lane) << ")";
+  }
+  oss << "}}";
+  return oss.str();
+}
+
+bool CuteCodeGen::Visit(AST::VectorMemory& n) {
+  TraceEachVisit(n);
+  if (n.IsLoad()) return true;
+  assert(!IsHost() && "explicit vector stores are device-side operations.");
+
+  auto address = n.Address();
+  auto lanes = VectorMemoryLaneCount(*address);
+  if (!lanes) choreo_unreachable("explicit vector store without a lane count.");
+
+  auto value_ty = NodeType(*n.Value());
+  bool value_is_vector = IsActualVectorType(value_ty);
+  std::string value = ExprSTR(n.Value(), false);
+  if (value_is_vector) {
+    auto temp = symtab.GetAnonName();
+    ds << d_indent << VectorTypeSTR(value_ty) << " " << temp << " = " << value
+       << ";\n";
+    value = temp;
+  }
+
+  for (size_t lane = 0; lane < lanes; ++lane) {
+    ds << d_indent << "*(" << VectorMemoryAddressSTR(*address, lane) << ") = ";
+    if (value_is_vector)
+      ds << value << "[" << lane << "]";
+    else
+      ds << value;
+    ds << ";\n";
+  }
+  return true;
+}
+
 bool CuteCodeGen::Visit(AST::NamedVariableDecl& n) {
   TraceEachVisit(n);
 
@@ -2545,6 +2661,18 @@ bool CuteCodeGen::Visit(AST::NamedVariableDecl& n) {
 
   // The type is determined first, and then
   // the device or host side is determined
+
+  if (IsActualVectorType(nty)) {
+    assert(!IsHost() && "explicit vectors are device-side values.");
+    ds << d_indent << VectorTypeSTR(nty) << " " << sym;
+    if (n.init_expr)
+      ds << " = " << ExprSTR(n.init_expr, false);
+    else
+      ds << " = {}";
+    ds << ";\n";
+    ssm.MapDeviceSymbol(sname, sym);
+    return true;
+  }
 
   if (auto s = dyn_cast<AST::Select>(n.init_expr)) {
     assert(!IsHost() && "select should be on device side.");
@@ -3317,6 +3445,19 @@ bool CuteCodeGen::Visit(AST::Assignment& n) {
     }
   }
 
+  if (IsActualVectorType(nty)) {
+    assert(!IsHost() && "explicit vectors are device-side values.");
+    if (n.AssignToDataElement())
+      choreo_unreachable("explicit vector stores use vec.store.");
+    ds << d_indent;
+    if (n.da->IsDecl())
+      ds << VectorTypeSTR(nty) << " " << n.GetName();
+    else
+      ds << n.GetName();
+    ds << " = " << ExprSTR(n.value, false) << ";\n";
+    return true;
+  }
+
   if (auto s = dyn_cast<AST::Select>(n.value)) {
     assert(!IsHost() && "select should be on device side.");
     assert(!s->inDMA);
@@ -3831,8 +3972,9 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
         auto oname = UnScopedName(item.name);
         if (item.attr != ParamAttr::GLOBAL_INPUT && item.IsReference())
           hs << h_indent << "choreo::abend_true(cudaMemcpy(" << oname
-             << ".data(), " << oname + "__device" << ", "
-             << UnScopedSizeExpr(*item.type) << ", cudaMemcpyDeviceToHost));\n";
+             << ".data(), " << oname + "__device"
+             << ", " << UnScopedSizeExpr(*item.type)
+             << ", cudaMemcpyDeviceToHost));\n";
       }
     }
 
@@ -11313,6 +11455,33 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
     return s;
   };
 
+  if (auto vm = dyn_cast<AST::VectorMemory>(e)) {
+    if (is_host)
+      choreo_unreachable("explicit vector memory cannot be emitted on host.");
+    if (!vm->IsLoad())
+      choreo_unreachable("vector store cannot be used as an expression.");
+    return VectorMemoryLoadSTR(*vm);
+  }
+
+  if (auto vi = dyn_cast<AST::VectorIndex>(e)) {
+    if (is_host)
+      choreo_unreachable("explicit vector index cannot be emitted on host.");
+    auto vty = cast<VectorType>(NodeType(*vi));
+    auto elem = NameBaseType(vty->ElemType());
+    auto lanes = std::to_string(vty->ElemCount());
+    if (vi->IsSplat()) {
+      return std::string("choreo::splat<") + elem + ", " + lanes + ">(" +
+             OpExprSTR(vi->Start(), "", true, is_host) + ")";
+    }
+    auto start = vi->HasAffineArgs() ? OpExprSTR(vi->Start(), "", true, is_host)
+                                     : std::string("0");
+    auto stride = vi->HasAffineArgs()
+                      ? OpExprSTR(vi->Stride(), "", true, is_host)
+                      : std::string("1");
+    return std::string("choreo::iota<") + elem + ", " + lanes + ">(" + start +
+           ", " + stride + ")";
+  }
+
   if (auto id = dyn_cast<AST::Identifier>(e)) {
     if (id->name == "__choreo_no_tiling__") {
       assert(!is_host);
@@ -11567,6 +11736,13 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
     }
   } else if (auto ce = dyn_cast<AST::CastExpr>(e)) {
     assert(ce->GetOp() == Op::Cast);
+    if (isa<VectorType>(NodeType(*ce->GetR()))) {
+      if (ce->IsForeignCast())
+        choreo_unreachable(
+            "foreign casts are not supported on explicit vectors.");
+      return std::string("choreo::cast<") + NameBaseType(ce->ToType()) + ">(" +
+             OpExprSTR(ce->GetR(), "", true, is_host) + ")";
+    }
     if (ce->IsForeignCast())
       return "((" + ce->ForeignType() + ")" +
              OpExprSTR(ce->GetR(), "", true, is_host) + ")";
@@ -11787,11 +11963,31 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
         }
       }
     } else if (expr->IsTernary()) {
-      std::ostringstream res;
-      res << OpExprSTR(expr->GetC(), "?", true, is_host) << " ? "
-          << OpExprSTR(expr->GetL(), "?", true, is_host) << " : "
-          << OpExprSTR(expr->GetR(), "?", false, is_host);
-      oss << WrapParen(res.str(), "?");
+      if (isa<VectorType>(NodeType(*expr->GetC()))) {
+        auto result_ty = cast<VectorType>(NodeType(*expr));
+        auto result_elem = result_ty->ElemType();
+        auto lanes = std::to_string(result_ty->ElemCount());
+        auto ArmSTR = [&](const ptr<AST::Node>& arm) {
+          auto arm_ty = NodeType(*arm);
+          auto value = OpExprSTR(arm, "", true, is_host);
+          if (auto vty = dyn_cast<VectorType>(arm_ty)) {
+            if (vty->ElemType() == result_elem) return value;
+            return std::string("choreo::cast<") + NameBaseType(result_elem) +
+                   ">(" + value + ")";
+          }
+          return std::string("choreo::splat<") + NameBaseType(result_elem) +
+                 ", " + lanes + ">(" + value + ")";
+        };
+        oss << "choreo::select(" << OpExprSTR(expr->GetC(), "", true, is_host)
+            << ", " << ArmSTR(expr->GetL()) << ", " << ArmSTR(expr->GetR())
+            << ")";
+      } else {
+        std::ostringstream res;
+        res << OpExprSTR(expr->GetC(), "?", true, is_host) << " ? "
+            << OpExprSTR(expr->GetL(), "?", true, is_host) << " : "
+            << OpExprSTR(expr->GetR(), "?", false, is_host);
+        oss << WrapParen(res.str(), "?");
+      }
     } else
       choreo_unreachable("unsupported expression op: '" + STR(expr->GetOp()) +
                          "', expr: " + PSTR(expr) + ".");

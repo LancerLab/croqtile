@@ -1,0 +1,11 @@
+// RUN: not choreo -t cute -arch=sm_86 -sa=SEMA %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_standalone_address(f32 [16] input) {
+  parallel by 1 : block
+    parallel t by 1 : thread {
+      lane = vec.iota<4>;
+      values = input.at(lane);
+    }
+}
+
+// CHECK: error: vector data access must be the address of an explicit vector memory operation.

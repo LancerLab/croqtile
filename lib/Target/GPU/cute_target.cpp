@@ -13,6 +13,7 @@
 #include "sys_utils.hpp"
 #include "target_registry.hpp"
 #include "types.hpp"
+#include "vector_layout.hpp"
 #include <cstdlib>
 
 using namespace Choreo;
@@ -62,6 +63,83 @@ public:
   std::string HostCXXCompiler() const override { return "nvcc"; }
 
   bool IsAsmSupported(const ArchId&) const override { return true; }
+
+  bool SupportsExplicitVector(const ArchId& arch) const override {
+    return IsArchSupported(arch);
+  }
+
+  bool SupportsExplicitVectorMemory(
+      const ArchId& arch, VectorAddressKind kind,
+      ExplicitVectorMaskMode mask_mode) const override {
+    return IsArchSupported(arch) && kind == VectorAddressKind::Contiguous &&
+           mask_mode == ExplicitVectorMaskMode::Unmasked;
+  }
+
+  bool SupportsExplicitVectorType(const ArchId& arch, BaseType element_type,
+                                  size_t lane_count) const override {
+    if (element_type == BaseType::BOOL) return lane_count >= 2;
+    if (element_type != BaseType::F32 && element_type != BaseType::S32 &&
+        element_type != BaseType::U32)
+      return false;
+    return VectorRegisterLayout::Get(GetVectorRegisterBytes(arch),
+                                     SizeOf(element_type), lane_count)
+        .has_value();
+  }
+
+  ExplicitVectorTypeSupport GetExplicitVectorTypeSupport(
+      const ArchId& arch, ExplicitVectorRole /*role*/, BaseType element_type,
+      size_t lane_count, BaseType /*payload_element_type*/) const override {
+    ExplicitVectorTypeSupport result;
+
+    // Boolean vectors are represented as lane masks, independent of whether
+    // they are consumed as a memory predicate or as an ordinary mask value.
+    if (element_type == BaseType::BOOL) {
+      if (lane_count < 2) {
+        result.reason = "unsupported_predicate_type";
+        return result;
+      }
+      result.legal = true;
+      result.materializable_as_one_vector = true;
+      result.element_bytes = sizeof(bool);
+      result.logical_bytes = lane_count * sizeof(bool);
+      result.physical_elements = lane_count;
+      result.vector_register_count = 1;
+      result.width_class = "predicate";
+      result.reason = "supported";
+      return result;
+    }
+
+    if (element_type != BaseType::F32 && element_type != BaseType::S32 &&
+        element_type != BaseType::U32) {
+      result.reason = "unsupported_vector_element_type";
+      return result;
+    }
+
+    auto layout = GetVectorRegisterLayoutInfo(GetVectorRegisterBytes(arch),
+                                              SizeOf(element_type), lane_count);
+    if (!layout) {
+      result.reason = "unsupported_vector_width";
+      return result;
+    }
+
+    result.legal = true;
+    result.materializable_as_one_vector = true;
+    result.element_bytes = layout->element_bytes;
+    result.logical_bytes = layout->logical_bytes;
+    result.physical_elements = layout->physical_elements;
+    result.vector_register_count = layout->vector_register_count;
+    result.width_class = VectorWidthClassName(layout->width_class);
+    result.is_partial = !layout->IsFullWidth();
+    result.reason = "supported";
+    return result;
+  }
+
+  bool IsArithBuiltinSupported(const ArchId& /*arch*/,
+                               const std::string& /*name*/,
+                               bool is_vector) const override {
+    // Vector builtins are added only together with their target lowering.
+    return !is_vector;
+  }
 
   // The fragment lowering reduces along the last dimension only, and it
   // implements max and sum. reduce_min / reduce_prod have no functor in the

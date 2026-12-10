@@ -1,0 +1,12 @@
+// RUN: not choreo -t cute -arch=sm_86 -sa=CHECK %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_memory_mask_unsupported(f32 [16] input) {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      lane = vec.iota<4>;
+      mask = lane < 2;
+      values = vec.load<4>(input.at(0), mask, 0.0f);
+    }
+}
+
+// CHECK: error: target 'cute' (arch: sm_86) does not support contiguous explicit-vector memory with vector mask mode.

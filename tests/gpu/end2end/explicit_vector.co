@@ -1,0 +1,36 @@
+// REQUIRES: TARGET-GPU
+// RUN: choreo -t cute -gs %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+#include <iostream>
+
+__co__ f32[4] explicit_vector_e2e(f32[4] input) {
+  f32[4] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f32[4] data;
+      local f32[4] result;
+      dma.copy input => data;
+
+      lane = vec.iota<4>;
+      values = vec.load<4>(data.at(0));
+      doubled = values * 2.0f;
+      mask = lane < 2;
+      selected = mask ? doubled : 0.0f;
+      vec.store(result.at(0), selected);
+
+      dma.copy result => output;
+    }
+  return output;
+}
+
+int main() {
+  float input[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+  auto output = explicit_vector_e2e(choreo::make_spanview(input));
+  bool passed = output[0] == 2.0f && output[1] == 4.0f &&
+                output[2] == 0.0f && output[3] == 0.0f;
+  std::cout << (passed ? "PASS: explicit-vector-e2e" : "FAIL: explicit-vector-e2e")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: explicit-vector-e2e
