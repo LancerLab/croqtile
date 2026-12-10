@@ -1793,6 +1793,13 @@ bool LivenessAnalyzer::Visit(AST::NamedVariableDecl& n) {
       AddUse(current_stmt, base_array);
       AddIsAlias(current_stmt, n.name_str);
       tracker_.AddAlias(n.name_str, base_array);
+    } else if (e->GetOp() == Op::DataOf || e->GetOp() == Op::MDataOf) {
+      // `d = f.data`: aliases the future's destination buffer. The buffer is
+      // the future's implicit one, so keep only the future alive here.
+      AddDef(current_stmt, n.name_str, true);
+      if (auto id = AST::GetIdentifier(e->GetR()))
+        AddUse(current_stmt, id->name);
+      AddIsAlias(current_stmt, n.name_str);
     } else {
       choreo_unreachable("expecting the init_expr is a span_as.");
     }

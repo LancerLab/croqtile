@@ -9,6 +9,16 @@ using namespace Choreo;
 
 namespace {
 
+// True when `node` names a future's data buffer, i.e. `f.data` / `f.mdata`.
+// Such a binding aliases the future's destination storage and must not take
+// storage of its own, otherwise `d = f.data` points at a fresh buffer.
+bool IsFutureDataRef(const ptr<AST::Node>& node) {
+  auto e = dyn_cast<AST::Expr>(node);
+  if (!e) return false;
+  if (e->GetOp() != Op::DataOf && e->GetOp() != Op::MDataOf) return false;
+  return isa<FutureType>(e->GetR()->GetType());
+}
+
 ValueItem BuildPredicate(TypeInference* ti, const ptr<AST::Node>& n) {
   if (!n) return GetInvalidValueItem();
 
@@ -400,8 +410,9 @@ bool TypeInference::Visit(AST::NamedVariableDecl& n) {
   TraceEachVisit(n);
 
   // annotate it should not take storage
-  if (n.init_expr && (isa<AST::Select>(AST::Ref(n.init_expr)) ||
-                      isa<AST::SpanAs>(AST::Ref(n.init_expr))))
+  if (n.init_expr &&
+      (isa<AST::Select>(AST::Ref(n.init_expr)) ||
+       isa<AST::SpanAs>(AST::Ref(n.init_expr)) || IsFutureDataRef(n.init_expr)))
     n.AddNote("ref");
 
   if (cur_type && !SetAsCurrentType(n, n.name_str)) {
