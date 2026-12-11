@@ -146,6 +146,21 @@ check_grep "run-only=choreo,cocc: 2 PASS lines" \
   "PASS:.*multi_bin" 2 \
   bash "$LIT_SH" --sim=on --dry-run --run-only=choreo,cocc "$TEST_DIR/multi_bin.co"
 
+# -- Test 5b: --arch-only ------------------------------------------------
+echo "--- --arch-only ---"
+
+check_grep "arch-only=mock: keeps TARGET-MOCK file" \
+  "PASS:.*nonsim_req" 1 \
+  bash "$LIT_SH" --sim=on --dry-run --arch-only=mock "$TEST_DIR/nonsim_req.co"
+
+check_grep "arch-only=mock: skips file without a TARGET arch" \
+  'SKIP(NOT-ARCH mock)' 1 \
+  bash "$LIT_SH" --sim=on --dry-run --arch-only=mock "$TEST_DIR/no_req.co"
+
+check_grep "arch-only=other: skips TARGET-MOCK file" \
+  'SKIP(NOT-ARCH other)' 1 \
+  bash "$LIT_SH" --sim=on --dry-run --arch-only=other "$TEST_DIR/nonsim_req.co"
+
 # -- Test 6: --sim=bad rejects invalid values ----------------------------
 echo "--- --sim validation ---"
 

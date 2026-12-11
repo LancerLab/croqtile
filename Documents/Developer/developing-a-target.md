@@ -217,9 +217,11 @@ register_hook "target_cmd" "newtarget_command"
 
 ### Write tests
 
+Pick the gate from what the test needs. A test that only compiles or inspects
+output pins the target and arch and must not carry `TARGET-*`:
+
 ```co
-// REQUIRES: TARGET-NT100
-// RUN: choreo %target -es %s -o - | FileCheck %s
+// RUN: choreo -t newtarget -arch=nt100 -es %s -o - | FileCheck %s
 
 __co__ auto add(f32 [M] a, f32 [M] b) {
   f32 [M] c;
@@ -233,7 +235,15 @@ __co__ auto add(f32 [M] a, f32 [M] b) {
 // CHECK: expected_output_pattern
 ```
 
-See [Lit Test Runner](lit-test-runner.md) for the full reference on `RUN:`, `REQUIRES:`, `XFAIL:`, and hook registration.
+A test that runs a produced binary needs a device and uses `TARGET-*`:
+
+```co
+// REQUIRES: TARGET-NT100
+// RUN: choreo %target -gs %s | bash -s -- --execute | FileCheck %s
+```
+
+See [Lit Test Runner](lit-test-runner.md) for the full reference on `RUN:`,
+`REQUIRES:`, `UNSUPPORTED:`, `XFAIL:`, and hook registration.
 
 ---
 

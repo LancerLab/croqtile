@@ -750,7 +750,7 @@ dry_run=0
 sim_mode="on"
 run_only=""
 target_only=""
-only_target=""
+arch_only=""
 run_arch=""
 
 need_cute=0
@@ -924,6 +924,7 @@ prepare() {
   expect_skip=
 
   local requires=""
+  local unsupported=""
   local line=""
   local payload=""
 
@@ -951,7 +952,12 @@ prepare() {
       requires="$(trim_spaces "$requires")"
     fi
 
-    if [[ -n "$expect_skip" ]] && [[ -n "$requires" ]] && [[ -n "$expect_fail" ]]; then
+    if [[ -z "$unsupported" ]] && [[ "$payload" == *"UNSUPPORTED:"* ]]; then
+      unsupported="${payload#*UNSUPPORTED:}"
+      unsupported="$(trim_spaces "$unsupported")"
+    fi
+
+    if [[ -n "$expect_skip" ]] && [[ -n "$requires" ]] && [[ -n "$expect_fail" ]] && [[ -n "$unsupported" ]]; then
       break
     fi
   done < "$file"
@@ -959,6 +965,20 @@ prepare() {
   set_clear REQ_TARGETS
   set_clear REQ_ALLOWED_SIMS
   REQ_RAW_TARGETS=()
+
+  # Split UNSUPPORTED into target tokens and feature tokens.
+  REQUIRES_UNSUPPORTED_TARGETS=""
+  REQUIRES_UNSUPPORTED_FEATURES=()
+  if [[ -n "$unsupported" ]]; then
+    local _ut
+    for _ut in $unsupported; do
+      if [[ "$_ut" == TARGET-* ]]; then
+        REQUIRES_UNSUPPORTED_TARGETS+=" ${_ut#TARGET-}"
+      elif [[ "$_ut" != ALLOW-SIM-* && "$_ut" != LIBRARY-* ]]; then
+        REQUIRES_UNSUPPORTED_FEATURES+=("$(toupper "$_ut")")
+      fi
+    done
+  fi
 
   # If no REQUIRES line found, return early
   if [[ -z "$requires" ]]; then
@@ -1185,7 +1205,7 @@ execute_command() {
 #         Handle arguments
 # ---------------------------------------"
 if [ $# -lt 1 ]; then
-    echo "Usage: $0 [-jN] [--dry-run] [--sim=off|on|only] [--run-only=BIN] [--target-only=TGT] [--only-target=TGT] <file_or_directory>"
+    echo "Usage: $0 [-jN] [--dry-run] [--sim=off|on|only] [--run-only=BIN] [--target-only=TGT] [--arch-only=ARCH] <file_or_directory>"
     exit 1
 fi
 
@@ -1228,8 +1248,8 @@ while [[ $# -gt 0 ]]; do
       target_only="${1#*=}"
       shift
       ;;
-    --only-target=*)
-      only_target="$(echo "${1#*=}" | tr '[:lower:]' '[:upper:]' | tr ',' ' ')"
+    --arch-only=*)
+      arch_only="$(echo "${1#*=}" | tr '[:upper:]' '[:lower:]' | tr ',' ' ')"
       shift
       ;;
     -*)
@@ -1402,16 +1422,16 @@ for _entry in "${files_array[@]}"; do
   # check requirement specified by the file
   prepare "$file" "$_cfg_override"
 
-  if [[ -n "$only_target" ]]; then
-    _only_target_matched=0
-    for _only_tgt in $only_target; do
-      if set_contains REQ_RAW_TARGETS "$_only_tgt"; then
-        _only_target_matched=1
+  if [[ -n "$arch_only" ]]; then
+    _arch_only_matched=0
+    for _ao in $arch_only; do
+      if set_contains REQ_TARGETS "$_ao"; then
+        _arch_only_matched=1
         break
       fi
     done
-    if [ "$_only_target_matched" -eq 0 ]; then
-      print_status_line "SKIP(NOT-TARGET ${only_target}):" "$file"
+    if [ "$_arch_only_matched" -eq 0 ]; then
+      print_status_line "SKIP(NOT-ARCH ${arch_only}):" "$file"
       num_skiped=$(($num_skiped + 1));
       continue;
     fi
@@ -1506,8 +1526,11 @@ for _entry in "${files_array[@]}"; do
     fi
   fi
 
-  # Skip when the test requires compiler features not supported by the target.
-  if [ ${#req_features[@]} -ne 0 ] && [ -n "$choreo_target" ]; then
+  # Skip when the test requires compiler features not supported by the target,
+  # or when it explicitly rejects a feature the target provides.
+  if { [ ${#req_features[@]} -ne 0 ] ||
+       [ ${#REQUIRES_UNSUPPORTED_FEATURES[@]} -ne 0 ]; } &&
+     [ -n "$choreo_target" ]; then
     _feat_key="${choreo_target}:${choreo_arch}"
     if [[ -z "${FEATURE_CACHE["$_feat_key"]+x}" ]]; then
       _feat_args=("-t" "$choreo_target" "--print-features")
@@ -1522,6 +1545,14 @@ for _entry in "${files_array[@]}"; do
         break
       fi
     done
+    if [[ -z "$_feat_missing" ]]; then
+      for _uf in "${REQUIRES_UNSUPPORTED_FEATURES[@]}"; do
+        if echo "$_avail" | grep -qxF "$_uf"; then
+          _feat_missing="unsupported:$_uf"
+          break
+        fi
+      done
+    fi
     if [[ -n "$_feat_missing" ]]; then
       echo "SKIP($_feat_missing): ${file}"
       num_skiped=$(($num_skiped + 1));

@@ -29,6 +29,15 @@ make test-debug    # debug build + full suite
 
 ---
 
+## Test selection options
+
+| Option | Effect |
+|--------|--------|
+| `--arch-only=ARCH[,ARCH...]` | Run only files whose expanded `TARGET-*` requirement includes one of these arches (ranges and `x<N>` forms included). |
+| `--target-only=TGT[,TGT...]` | Run only `RUN:` lines whose `-t` compiler target matches. |
+| `--run-only=BIN[,BIN...]` | Run only `RUN:` lines that invoke one of these binaries. |
+| `--sim` (`off`, `on`, `only`) | Control real-hardware versus simulator resolution. |
+
 ## Test File Format
 
 ### `RUN:` directives
@@ -116,6 +125,88 @@ Controls whether a test is skipped entirely:
 // REQUIRES: TARGET-MT100       // needs mt100 arch specifically
 // REQUIRES: LIBRARY-MYLIB      // needs a specific library
 ```
+
+`TARGET-*` tokens accept an optional bound and device count. Bounds are
+**inclusive** of the named arch:
+
+| Token | Meaning |
+|-------|---------|
+| `TARGET-MT100` | exactly `mt100` |
+| `TARGET-MT100-` | `mt100` and every arch below it |
+| `TARGET-MT100+` | `mt100` and every arch above it |
+| `TARGET-MT100x2` | exactly `mt100`, with at least 2 devices |
+| `TARGET-MT100-x2` | `mt100` and below, with at least 2 devices |
+| `TARGET-MT100+x2` | `mt100` and above, with at least 2 devices |
+| `TARGET-MYTARGETx2` | any arch of the target, with at least 2 devices |
+| `TARGET-MYTARGETALL` | every arch the target supports |
+
+There is deliberately no from-to connector: `-` and `+` already mean
+"below" and "above". If a test needs a bounded band that is neither "this arch
+and below" nor "this arch and above", enumerate the arches with one `RUN:`
+line per arch (see below).
+
+> **`TARGET-*` is a device requirement.** It is satisfied only by a detected
+> device, or by an allowed simulator. Do **not** put `TARGET-*` on a test that
+> only compiles or inspects output (`-es`, `-gs`, `-sa=...`) and never runs a
+> produced binary: it would be skipped on every host without the device even
+> though it does not need one.
+
+### Compile-only vs execution tests
+
+Choose the gate from what the test actually needs:
+
+| The test... | Gate |
+|-------------|------|
+| runs a produced binary (including `bash --execute`) | `REQUIRES: TARGET-<arch>` (device) |
+| only compiles or inspects output | no `TARGET-*`; pin `-t` and `-arch=` in `RUN:` |
+| needs a target capability, not a device | a feature token (see `--print-features`) |
+
+Compile-only tests pin the target and arch so they are deterministic on any
+host:
+
+```co
+// RUN: choreo -t mytarget -arch=mt100 -es %s -o - | FileCheck %s
+```
+
+If a compile-only test must hold for every generation, enumerate the
+generations explicitly, one `RUN:` line per arch and the same `CHECK` prefix:
+
+```co
+// RUN: choreo -t mytarget -arch=mt100 -es %s -o - | FileCheck %s
+// RUN: choreo -t mytarget -arch=mt200 -es %s -o - | FileCheck %s
+```
+
+Do not use `-arch=native` for this: it needs a device, resolves to a single
+arch, and is not implemented by every target. When the output genuinely
+differs per generation, give each `RUN:` line its own `CHECK-<arch>` prefix.
+
+### `UNSUPPORTED:` directive
+
+The inverse of `REQUIRES:`: the file is skipped when a listed token matches.
+
+```co
+// UNSUPPORTED: TARGET-MT100        // skip on mt100 (any bound/count form works)
+// UNSUPPORTED: FEATURE-X           // skip when the target reports FEATURE-X
+```
+
+`TARGET-*` tokens are matched against the active arch using the same suffix
+grammar as `REQUIRES:`. Every other token is matched against the target's
+advertised feature set.
+
+### Feature tokens (`--print-features`)
+
+A `REQUIRES:`/`UNSUPPORTED:` token that is not `TARGET-*`, `ALLOW-SIM-*`,
+`LIBRARY-*`, or a built-in keyword is treated as a **target capability**. The
+runner queries the active target/arch once and caches the result:
+
+```bash
+choreo -t <target> [-arch=<arch>] --print-features
+```
+
+The output is one upper-cased feature name per line. Feature tokens suit
+capabilities that are independent of the physical device -- an instruction-set
+extension, a memory-model variant, and so on -- and can therefore be checked on
+a compile-only host.
 
 ### `XFAIL:` directive
 
@@ -242,6 +333,10 @@ add_mytarget_arch() {
     fi
   done
 }
+
+The hook above handles only two exact tokens for brevity. A real config should
+also expand the `-`, `+`, and `x<N>` suffixes described under `REQUIRES:`,
+keeping each bound inclusive.
 
 mytarget_command() {
   declare -n cmd_ref="$1"
