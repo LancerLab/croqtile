@@ -22,6 +22,14 @@ public:
   ~AMDGPUTarget() {}
   const std::string Name() const override { return "hip"; }
   static TargetID Id() { return reinterpret_cast<TargetID>(&id); }
+
+  const char* GetSyncPrimitive(ParallelLevel level) const override {
+    switch (level) {
+    case ParallelLevel::BLOCK: return "__syncthreads()";
+    case ParallelLevel::GROUP: return "__builtin_amdgcn_wave_barrier()";
+    default: return nullptr;
+    }
+  }
   std::string HostCXXCompiler() const override { return "hipcc"; }
 
   bool IsAsmSupported(const ArchId&) const override { return true; }

@@ -58,6 +58,18 @@ inline bool TargetHasLevel(ParallelLevel pl) {
 
 inline ParallelLevel TargetMaxLevel() { return PlDepthMap::Get().MaxLevel(); }
 
+// The active target's synchronization primitive for a parallel level, or
+// nullptr when the level has no barrier.
+const char* TargetSyncPrimitive(ParallelLevel level);
+
+// Emit a synchronization at the selected scope. Callers pass the barrier scope
+// chosen by the sync planner.
+inline const char* EmitSyncAt(ParallelLevel level) {
+  const char* prim = TargetSyncPrimitive(level);
+  if (!prim) choreo_unreachable("no synchronization primitive for this scope.");
+  return prim;
+}
+
 // return the inner level
 inline ParallelLevel operator++(ParallelLevel& pl) {
   auto& pld = PlDepthMap::Get();

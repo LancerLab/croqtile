@@ -4635,7 +4635,7 @@ struct DeviceFunctionDecl final : public Node,
     DeviceTemplateParam(const std::string& name = "", Kind k = UNKNOWN,
                         const std::string& type = "",
                         const std::string& def = "")
-        : kind(k), param_name(name), type_name(type), default_value(def) {};
+        : kind(k), param_name(name), type_name(type), default_value(def){};
   };
   std::vector<DeviceTemplateParam> template_params;
   bool IsTemplated() const { return !template_params.empty(); }

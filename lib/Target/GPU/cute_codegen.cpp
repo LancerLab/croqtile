@@ -1,5 +1,6 @@
 #include "cute_codegen.hpp"
 #include "codegen_utils.hpp"
+#include "sync_plan.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -3024,7 +3025,9 @@ bool CuteCodeGen::Visit(AST::NamedVariableDecl& n) {
       if (sto == Storage::SHARED) {
         DecrDeviceIndent();
         ds << d_indent << "} // single instance\n";
-        ds << d_indent << EmitSync(Storage::SHARED) << ";\n";
+        if (auto sync_scope = InitSyncScope(Storage::SHARED);
+            sync_scope != ParallelLevel::NONE)
+          ds << d_indent << EmitSyncAt(sync_scope) << ";\n";
       }
     }
     return true;
@@ -3161,7 +3164,9 @@ bool CuteCodeGen::Visit(AST::NamedVariableDecl& n) {
       ds << d_indent << "// initialize the event\n";
       GenerateSubscriptions(ds, d_indent + eaname, " = false;\n",
                             ety->Dimensions());
-      ds << d_indent << EmitSync(ety->GetStorage()) << ";\n";
+      if (auto sync_scope = InitSyncScope(ety->GetStorage());
+          sync_scope != ParallelLevel::NONE)
+        ds << d_indent << EmitSyncAt(sync_scope) << ";\n";
       ssm.MapDeviceSymbol(InScopeName(n.name_str), eaname);
     } break;
     default: choreo_unreachable("unsupported storage for event array"); break;
@@ -3234,7 +3239,9 @@ bool CuteCodeGen::Visit(AST::NamedVariableDecl& n) {
          << " __volatile__ bool " << ename << "; // " << STR(ety->GetStorage())
          << " event\n";
       ds << d_indent << ename << " = false;\n";
-      ds << d_indent << EmitSync(ety->GetStorage()) << ";\n";
+      if (auto sync_scope = InitSyncScope(ety->GetStorage());
+          sync_scope != ParallelLevel::NONE)
+        ds << d_indent << EmitSyncAt(sync_scope) << ";\n";
       ssm.MapDeviceSymbol(InScopeName(n.name_str), ename);
     } break;
     default: choreo_unreachable("unsupported storage for event"); break;

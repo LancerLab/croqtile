@@ -217,6 +217,10 @@ public:
   // Target hooks -- keep these abstract
   virtual const std::string Name() const = 0;
   virtual const std::string DeviceName() const { return Name(); }
+
+  // The primitive that synchronizes the given parallel level, or nullptr when
+  // the level has no barrier on this target.
+  virtual const char* GetSyncPrimitive(ParallelLevel level) const = 0;
   virtual const std::vector<ArchInfo> SupportedArchs() const { return {}; }
   virtual const std::unordered_map<std::string, std::string>
   ChoreoMacros(const ArchId&) const {

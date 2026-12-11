@@ -14,6 +14,8 @@ public:
   ~HeteroTarget() {}
   const std::string Name() const override { return "hetero"; }
   const std::string DeviceName() const override { return "hetero"; }
+
+  const char* GetSyncPrimitive(ParallelLevel) const override { return nullptr; }
   static TargetID Id() { return reinterpret_cast<TargetID>(&id); }
 
   int DefaultOptLevel(const ArchId&) const override { return 2; }

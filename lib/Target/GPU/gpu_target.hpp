@@ -9,6 +9,13 @@ namespace Choreo {
 
 class GPUTarget : public Target {
 public:
+  const char* GetSyncPrimitive(ParallelLevel level) const override {
+    switch (level) {
+    case ParallelLevel::BLOCK: return "__syncthreads()";
+    default: return nullptr;
+    }
+  }
+
   // GROUP is a fixed warp/wavefront; GROUPx4 (when present) is four of them.
   size_t GetLevelWidth(ParallelLevel pl, const ArchId& arch) const override {
     for (auto level : GetParallelLevels(arch))
@@ -30,6 +37,11 @@ public:
 class NVGPUTarget : public GPUTarget {
 public:
   const std::string DeviceName() const override { return "gpu"; }
+
+  const char* GetSyncPrimitive(ParallelLevel level) const override {
+    if (level == ParallelLevel::GROUP) return "__syncwarp()";
+    return GPUTarget::GetSyncPrimitive(level);
+  }
 
   const std::vector<ArchInfo> SupportedArchs() const override {
     return {

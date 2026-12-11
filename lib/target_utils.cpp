@@ -8,6 +8,12 @@ struct CompilationContext::PlDepthMapHolder {
   PlDepthMap map;
 };
 
+namespace Choreo {
+const char* TargetSyncPrimitive(ParallelLevel level) {
+  return CCtx().GetTarget().GetSyncPrimitive(level);
+}
+} // namespace Choreo
+
 const PlDepthMap& PlDepthMap::Get() {
   auto& ctx = CCtx();
   if (!ctx.pl_depth_map_)

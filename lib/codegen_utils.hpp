@@ -88,24 +88,27 @@ inline const std::string BufferInitPred(Storage s) {
            "shared<group> requires a GROUP parallel level.");
     return LevelPred(ParallelLevel::GROUP);
   case Storage::LOCAL:
-    if (TargetHasLevel(ParallelLevel::GROUP))
-      return LevelPred(ParallelLevel::GROUP);
-    else
-      return "";
+    // Per-thread private: every thread initializes its own copy.
+    return "";
   default: choreo_unreachable("unsupported storage.");
   }
   return "";
 }
 
-inline const char* EmitSync(Storage s) {
+// The narrowest scope whose threads can access the same storage location:
+// the possible-conflict/visibility domain, not a barrier scope. `local` is
+// per-thread private (physically carved from the group L1, but no two threads
+// share a location), `shared<group>` is confined to a group, and `shared` is
+// block-distributed.
+inline ParallelLevel StorageConflictScope(Storage s) {
   switch (s) {
-  case Storage::SHARED: return "__syncthreads()";
-  case Storage::GROUP_SHARED:
-  case Storage::LOCAL: return "__syncsubthreads()";
+  case Storage::SHARED: return ParallelLevel::BLOCK;
+  case Storage::GROUP_SHARED: return ParallelLevel::GROUP;
+  case Storage::LOCAL: return ParallelLevel::THREAD;
   default:
     choreo_unreachable("unsupported storage location for the synchronization.");
   }
-  return "";
+  return ParallelLevel::NONE;
 }
 
 void PrintSubscriptions(std::ostream& os, const std::string& prefix,

@@ -15,6 +15,8 @@ public:
   ~CCTarget() {}
   const std::string Name() const override { return "cc"; }
   const std::string DeviceName() const override { return "cpu"; }
+
+  const char* GetSyncPrimitive(ParallelLevel) const override { return nullptr; }
   static TargetID Id() { return reinterpret_cast<TargetID>(&id); }
 
   bool IsAsmSupported(const ArchId&) const override { return true; }
