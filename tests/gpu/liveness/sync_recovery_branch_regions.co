@@ -1,0 +1,108 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Independent oracle: each function's comments enumerate the slot accesses and
+// the expected direct transitions by hand. No expectation is generated from
+// Table 2 or from the recovery pass's discharge matrix.
+
+// CHECK-LABEL: device function: ::branch_producers
+// THEN: a -> c; ELSE: b -> c; JOIN: c. Exactly two producers reach the join.
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK-NOT: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}}
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK-NOT: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}}
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK-NOT: handover {{.*}}b{{.*}} -> {{.*}}a{{.*}}
+__co__ s32 [16, 16] branch_producers(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    if (src.at(0, 0) > 0) {
+      shared s32 [16, 16] a;
+      a.at(0, 0) = src.at(0, 0);
+    } else {
+      shared s32 [16, 16] b;
+      b.at(0, 0) = src.at(0, 0);
+    }
+    shared s32 [16, 16] c;
+    c.at(0, 0) = src.at(0, 0);
+    out.at(0, 0) = c.at(0, 0);
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::branch_reset
+// aW -> (THEN bW | ELSE aR) -> cW. The THEN path gives aW->bW and bW->cW;
+// the ELSE path gives aR->cW. The initial aW must not leak indirectly to cW.
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAR[GR->GW]
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW]
+__co__ s32 [16, 16] branch_reset(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    if (src.at(0, 0) > 0) {
+      shared s32 [16, 16] b;
+      b.at(0, 0) = src.at(0, 0);
+    } else {
+      out.at(1, 0) = a.at(0, 0);
+    }
+    shared s32 [16, 16] c;
+    c.at(0, 0) = src.at(0, 0);
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::branch_single
+// aW occurs only on the THEN path; the implicit ELSE path bypasses it. bW at
+// the join is still directly reachable through the THEN path, so aW->bW must
+// be reported without requiring both branches to touch the slot.
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+__co__ s32 [16, 16] branch_single(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    if (src.at(0, 0) > 0) {
+      shared s32 [16, 16] a;
+      a.at(0, 0) = src.at(0, 0);
+    }
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+    out.at(0, 0) = b.at(0, 0);
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::unrelated_slot
+// `other` is live across the a/b slot and therefore belongs to another slot.
+// Accesses to it in either branch do not terminate aW->bW or aR->bW.
+// CHECK-NOT: handover {{.*}}other{{.*}}
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAW[GW->GW]
+// CHECK-NOT: handover {{.*}}other{{.*}}
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} WAR[GR->GW]
+// CHECK-NOT: handover {{.*}}other{{.*}}
+__co__ s32 [16, 16] unrelated_slot(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    shared s32 [128, 128] other;
+    if (src.at(0, 0) > 0) {
+      other.at(0, 0) = 1;
+      out.at(0, 0) = a.at(0, 0);
+    } else {
+      other.at(1, 0) = 2;
+    }
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+    out.at(1, 0) = other.at(0, 0);
+  }
+  return out;
+}
+
+int main() { return 0; }

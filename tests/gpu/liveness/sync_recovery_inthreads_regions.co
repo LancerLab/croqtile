@@ -1,0 +1,54 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// `inthreads` is a fork/join region, not an isolated region. Outer control
+// enters every branch; branch exits join the following statement. Sibling
+// branches remain unordered and connect only through explicit HB triggers.
+
+// CHECK-LABEL: device function: ::inthreads_outer_consumer
+// Outer aW -> branch bR. The branch executes after the outer statement; no
+// trigger/wait is needed for this program-order handover.
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} RAW[GW->GR](ordering:P1:sync-edge)
+__co__ s32 [16, 16] inthreads_outer_consumer(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    parallel q by 2 : group-4 {
+      inthreads.async (q == 0) {
+        shared s32 [16, 16] b;
+        out.at(0, 0) = b.at(0, 0);
+      }
+      inthreads.async (q == 1) {
+        out.at(1, 0) = src.at(1, 0);
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::inthreads_outer_producer
+// Branch bW -> outer cW. The branch exit joins the outer statement.
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}} WAW[GW->GW](ordering:P1:sync-edge)
+__co__ s32 [16, 16] inthreads_outer_producer(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    parallel q by 2 : group-4 {
+      inthreads.async (q == 0) {
+        shared s32 [16, 16] b;
+        b.at(0, 0) = src.at(0, 0);
+      }
+      inthreads.async (q == 1) {
+        out.at(1, 0) = src.at(1, 0);
+      }
+      sync.barrier : block;
+    }
+    shared s32 [16, 16] c;
+    c.at(0, 0) = src.at(0, 0);
+    out.at(0, 0) = c.at(0, 0);
+  }
+  return out;
+}
+
+int main() { return 0; }

@@ -1,0 +1,25 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// A same-tenant read terminates the earlier write's pending path. The later
+// read -> engine-read transition is RAR and must not inherit the old write's
+// visibility obligation.
+
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} [liveness-free]
+// CHECK-NOT: obligations:
+// CHECK: 0 fences, 0 completion waits inserted
+// CHECK-NOT: [sync-recovery] insert AST::Fence
+
+__co__ s32 [16, 16] sequential_same_tenant_reset(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    out.at(0, 0) = a.at(0, 0);
+    shared s32 [16, 16] b;
+    tma.copy b => out;
+  }
+  return out;
+}
+
+int main() { return 0; }
