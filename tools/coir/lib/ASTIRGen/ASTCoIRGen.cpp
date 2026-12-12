@@ -1701,6 +1701,19 @@ bool ASTCoIRGen::Visit(AST::ForeachBlock& fb) {
         mappedIV = builder.create<mlir::arith::AddIOp>(loc, ivArg, lbValue);
       MapValue(lr->GetIVName(), mappedIV);
 
+      // A canonicalized scalar `foreach a(..)` shadows the with-in source
+      // `a`: inside the loop the source spelling denotes the iteration
+      // variable. Some index expressions keep that spelling because
+      // ForeachCanon treats them as bound operands (e.g. the value inside a
+      // `ubound(a - 1)` chunk extent, which is shared with the chunkat
+      // index). Without this mapping such references resolve to the with-in
+      // base value (0) instead of the loop IV. The mapping is scoped to the
+      // loop, so prologue statements still see the base value.
+      const std::string srcName = lr->GetRVName();
+      if (lr->GetIVName() == "__iv_" + srcName &&
+          IsActualBoundedIntegerType(GetSymbolType(srcName)))
+        MapValue(srcName, mappedIV);
+
       // For multi-dim foreach: decompose flat IV into per-dimension IVs.
       // e.g., foreach idx in [1,2,1] -> idx__elem__0, idx__elem__1,
       // idx__elem__2
