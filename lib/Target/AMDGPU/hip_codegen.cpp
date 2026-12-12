@@ -283,8 +283,21 @@ bool HIPCodeGen::Visit(AST::WithIn& n) {
   // A single-matcher `with` source (e.g. the desugared `foreach j in [N]`)
   // is scalar: keep the source mapped to its canonical `__iv_<source>` IV and
   // skip the synthetic matcher initializer; the foreach emits the loop
-  // directly over `__iv_<source>`.
-  if (has_scalar_matcher) return true;
+  // directly over `__iv_<source>`. Keep a zero-valued declaration for
+  // pre-loop prologue statements (e.g. double-buffer prologues that read
+  // the first tile before the loop starts); the foreach header shadows it.
+  if (has_scalar_matcher) {
+    const std::string iv_name = "__iv_" + n.with->name;
+    if (IsHost()) {
+      hs << h_indent << "int " << iv_name << " = 0;\n";
+      updating_cgi.AddSymbolDetail(fname, {InScopeName(n.with->name),
+                                           n.with->GetType(), true, -1,
+                                           ParamAttr::NONE, "", true});
+    } else {
+      ds << d_indent << "int " << iv_name << " = 0;\n";
+    }
+    return true;
+  }
 
   for (auto& v : n.GetMatchers()) {
     auto id = cast<AST::Identifier>(v);

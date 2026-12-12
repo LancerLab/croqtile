@@ -8801,6 +8801,17 @@ bool CuteCodeGen::Visit(AST::WithIn& n) {
     ssm.RemapHostSymbol(InScopeName(m1->name), "__iv_" + iv_suffix);
     ssm.RemapDeviceSymbol(InScopeName(n.with->name), "__iv_" + iv_suffix);
     ssm.RemapHostSymbol(InScopeName(n.with->name), "__iv_" + iv_suffix);
+    // Keep a zero-valued declaration for pre-loop prologue statements in
+    // this with-block (e.g. double-buffer prologues that read the first
+    // tile before the loop starts); the foreach header shadows it.
+    if (IsHost()) {
+      hs << h_indent << "int __iv_" << iv_suffix << " = 0;\n";
+      updating_cgi.AddSymbolDetail(
+          fname, {InScopeName(m1->name), m1->GetType(), true, -1,
+                  ParamAttr::NONE, "", true});
+    } else {
+      ds << d_indent << "int __iv_" << iv_suffix << " = 0;\n";
+    }
     return true;
   }
 
