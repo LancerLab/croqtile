@@ -189,6 +189,21 @@ __co__ void test_span_as_view_multi_chunk(bf16 [4, 8, 16, 32] q) {
 // CHECK: (bf16*)q + (blockIdx.x * 4096 + blockIdx.y * 256)
 
 // ---------------------------------------------------------------------------
+// 12. view.from then span_as, window contiguous in the parent (case 3 variant)
+// ---------------------------------------------------------------------------
+__co__ void test_view_stride_then_span_as(f32 [64, 32] a) {
+  parallel p by 4 : block {
+    dma.copy a.view(16, 8).from(p * 16, 0)
+              .span_as([4, 32]) => local;
+  }
+}
+// view.from offset = p * 16 * 32 = p * 512
+// span_as reshapes [16,8] -> [4,32]; offset must persist.
+// CHECK-LABEL: __global__{{.*}}test_view_stride_then_span_as
+// CHECK: (float*)a + (blockIdx.x * 512)
+// CHECK: cute::make_shape(cute::Int<4>{}, cute::Int<32>{})
+
+// ---------------------------------------------------------------------------
 // 13. destination: chunkat then span_as  (writeback path)
 // ---------------------------------------------------------------------------
 __co__ void test_dst_chunkat_span_as(f32 [64, 32] a, f32 [64, 32] b) {
@@ -313,6 +328,24 @@ __co__ void test_span_as_concat_index(f32 [64, 32] a) {
 // offset = (x*2+y) * 4 * 64 = (x*2+y) * 256
 // CHECK-LABEL: __global__{{.*}}test_span_as_concat_index
 // CHECK: (float*)a + ((__iv_x * 2 + __iv_y) * 256)
+
+// ---------------------------------------------------------------------------
+// 20. 3D chunkat then span_as to 2D  (rank reduction reshape)
+// ---------------------------------------------------------------------------
+__co__ void test_3d_chunkat_span_as_2d(f32 [32, 16, 8] a) {
+  parallel p by 4 : block {
+    with index = {x} in [2] {
+      foreach index {
+        dma.copy a.chunkat(p, x, _).span_as([8, 64]) => local;
+      }
+    }
+  }
+}
+// chunkat offset = p * (32/4)*(16*8) + x * (16/2)*8 = p*1024 + x*64
+// shape reshaped [8,8,8] -> [8,64]
+// CHECK-LABEL: __global__{{.*}}test_3d_chunkat_span_as_2d
+// CHECK: (float*)a + (blockIdx.x * 1024 + __iv_x * 64)
+// CHECK: cute::make_shape(cute::Int<8>{}, cute::Int<64>{})
 
 // ---------------------------------------------------------------------------
 // 21. spanned array element + span_as  (array subscription)
