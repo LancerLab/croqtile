@@ -3281,13 +3281,14 @@ bool EarlySemantics::Visit(AST::Call& n) {
         SetNodeType(n, result_ty);
       }
 
-      // The vector/scalar distinction matters beyond the result type: the two
-      // forms of a builtin may be spelled with different device entry points
-      // and hence have different arch requirements, so it is passed on to the
-      // target instead of being encoded here.
+      // The vector/scalar distinction and element type matter beyond the result
+      // type: builtin forms may be spelled with different device entry points
+      // or require different arithmetic support, so the target decides whether
+      // this exact form is valid instead of encoding target rules here.
       auto& tgt = CCtx().GetTarget();
       auto arch = CCtx().GetArch();
-      if (!tgt.IsArithBuiltinSupported(arch, func_name, lane_count > 0))
+      if (!tgt.IsArithBuiltinSupported(arch, func_name, lane_count > 0,
+                                       element_type))
         Error1(n.LOC(), "'" + func_name +
                             "' is not supported by the current target '" +
                             tgt.Name() + "' (arch: " + arch + ").");

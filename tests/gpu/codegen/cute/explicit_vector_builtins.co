@@ -1,0 +1,31 @@
+// RUN: choreo -t cute -arch=sm_86 -es %s -o - | FileCheck %s
+
+__co__ void explicit_vector_builtins() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      x = __to<f32>(vec.iota<4>(1));
+      y = vec.fill<4>(2.0f);
+      a = __exp2f(x);
+      b = __sqrt(y);
+      c = __rsqrt(y);
+      d = __min(x, y);
+      e = __max(x, y);
+      f = __fabs(x);
+      g = __fmaf(x, y, vec.fill<4>(1.0f));
+    }
+}
+
+// CHECK: choreo::vec::simd<float, 4> a = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: choreo::nv_cute::numerics::exp2f(a0[3])
+// CHECK: choreo::vec::simd<float, 4> b = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: choreo::nv_cute::numerics::sqrt(a0[3])
+// CHECK: choreo::vec::simd<float, 4> c = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: choreo::nv_cute::numerics::rsqrt(a0[3])
+// CHECK: choreo::vec::simd<float, 4> d = [](auto&& a0, auto&& a1) -> choreo::vec::simd<float, 4>
+// CHECK: (choreo::nv_cute::numerics::min)(a0[3], a1[3])
+// CHECK: choreo::vec::simd<float, 4> e = [](auto&& a0, auto&& a1) -> choreo::vec::simd<float, 4>
+// CHECK: (choreo::nv_cute::numerics::max)(a0[3], a1[3])
+// CHECK: choreo::vec::simd<float, 4> f = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: choreo::nv_cute::numerics::fabs(a0[3])
+// CHECK: choreo::vec::simd<float, 4> g = [](auto&& a0, auto&& a1, auto&& a2) -> choreo::vec::simd<float, 4>
+// CHECK: fmaf(a0[3], a1[3], a2[3])

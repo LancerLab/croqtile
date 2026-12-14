@@ -4516,9 +4516,41 @@ CHOREO_CUTE_UNARY_NUMERIC(tan, ::tanf, ::tan);
 CHOREO_CUTE_UNARY_NUMERIC(tanh, ::tanhf, ::tanh);
 
 CHOREO_CUTE_BINARY_NUMERIC(atan2, ::atan2f, ::atan2);
-CHOREO_CUTE_BINARY_NUMERIC(max, ::fmaxf, ::fmax);
-CHOREO_CUTE_BINARY_NUMERIC(min, ::fminf, ::fmin);
 CHOREO_CUTE_BINARY_NUMERIC(pow, ::powf, ::pow);
+
+template <typename A, typename B>
+CUTE_HOST_DEVICE auto max(A lhs, B rhs) {
+  using UA = DecayT<A>;
+  using UB = DecayT<B>;
+  if constexpr (std::is_integral_v<UA> && std::is_integral_v<UB>) {
+    return lhs < rhs ? rhs : lhs;
+  } else {
+    using R = DecayT<A>;
+    if constexpr (std::is_same_v<DecayT<A>, f64> ||
+                  std::is_same_v<DecayT<B>, f64>) {
+      return from_math<R>(::fmax(to_math(lhs), to_math(rhs)));
+    } else {
+      return from_math<R>(::fmaxf(to_math(lhs), to_math(rhs)));
+    }
+  }
+}
+
+template <typename A, typename B>
+CUTE_HOST_DEVICE auto min(A lhs, B rhs) {
+  using UA = DecayT<A>;
+  using UB = DecayT<B>;
+  if constexpr (std::is_integral_v<UA> && std::is_integral_v<UB>) {
+    return rhs < lhs ? rhs : lhs;
+  } else {
+    using R = DecayT<A>;
+    if constexpr (std::is_same_v<DecayT<A>, f64> ||
+                  std::is_same_v<DecayT<B>, f64>) {
+      return from_math<R>(::fmin(to_math(lhs), to_math(rhs)));
+    } else {
+      return from_math<R>(::fminf(to_math(lhs), to_math(rhs)));
+    }
+  }
+}
 
 template <typename T>
 CUTE_HOST_DEVICE auto rsqrt(T value) {

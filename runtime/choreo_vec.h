@@ -3,12 +3,14 @@
 
 // Fixed-length logical vector values used by the explicit vec DSL.
 //
-// This header is a value-semantics fallback. It deliberately does not own
-// memory access, gather/scatter, masked-memory lowering, or target builtins;
-// target codegen remains responsible for those. Every lane operation below is
-// expanded at compile time and must not introduce a runtime loop.
+// This header provides value semantics plus an aligned native load/store fast
+// path. Gather/scatter, masked-memory lowering, and target builtins remain the
+// responsibility of target codegen. Every lane operation below is expanded at
+// compile time and must not introduce a runtime loop.
 
 #include <cstddef>
+#include <cstdint>
+#include <type_traits>
 #include <utility>
 
 #ifndef __co_any__
@@ -16,6 +18,7 @@
 #endif
 
 namespace choreo {
+namespace vec {
 
 template <std::size_t N>
 struct mask {
@@ -36,6 +39,142 @@ struct simd {
   __co_any__ const T& operator[](std::size_t i) const { return lanes[i]; }
   __co_any__ T& operator[](std::size_t i) { return lanes[i]; }
 };
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
+namespace detail {
+
+template <typename T, std::size_t N>
+struct NativeVectorOps {
+  static constexpr bool supported = false;
+};
+
+template <>
+struct NativeVectorOps<float, 2> {
+  using Native = float2;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<float, 2> load(const float* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<float, 2>{{value.x, value.y}};
+  }
+  __device__ static void store(float* ptr, const simd<float, 2>& value) {
+    *reinterpret_cast<Native*>(ptr) = make_float2(value[0], value[1]);
+  }
+};
+
+template <>
+struct NativeVectorOps<float, 4> {
+  using Native = float4;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<float, 4> load(const float* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<float, 4>{{value.x, value.y, value.z, value.w}};
+  }
+  __device__ static void store(float* ptr, const simd<float, 4>& value) {
+    *reinterpret_cast<Native*>(ptr) =
+        make_float4(value[0], value[1], value[2], value[3]);
+  }
+};
+
+template <>
+struct NativeVectorOps<int, 2> {
+  using Native = int2;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<int, 2> load(const int* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<int, 2>{{value.x, value.y}};
+  }
+  __device__ static void store(int* ptr, const simd<int, 2>& value) {
+    *reinterpret_cast<Native*>(ptr) = make_int2(value[0], value[1]);
+  }
+};
+
+template <>
+struct NativeVectorOps<int, 4> {
+  using Native = int4;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<int, 4> load(const int* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<int, 4>{{value.x, value.y, value.z, value.w}};
+  }
+  __device__ static void store(int* ptr, const simd<int, 4>& value) {
+    *reinterpret_cast<Native*>(ptr) =
+        make_int4(value[0], value[1], value[2], value[3]);
+  }
+};
+
+template <>
+struct NativeVectorOps<unsigned int, 2> {
+  using Native = uint2;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<unsigned int, 2> load(const unsigned int* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<unsigned int, 2>{{value.x, value.y}};
+  }
+  __device__ static void store(unsigned int* ptr, const simd<unsigned int, 2>& value) {
+    *reinterpret_cast<Native*>(ptr) = make_uint2(value[0], value[1]);
+  }
+};
+
+template <>
+struct NativeVectorOps<unsigned int, 4> {
+  using Native = uint4;
+  static constexpr bool supported = true;
+  static constexpr std::size_t alignment = alignof(Native);
+  __device__ static simd<unsigned int, 4> load(const unsigned int* ptr) {
+    Native value = *reinterpret_cast<const Native*>(ptr);
+    return simd<unsigned int, 4>{{value.x, value.y, value.z, value.w}};
+  }
+  __device__ static void store(unsigned int* ptr, const simd<unsigned int, 4>& value) {
+    *reinterpret_cast<Native*>(ptr) =
+        make_uint4(value[0], value[1], value[2], value[3]);
+  }
+};
+
+} // namespace detail
+
+// Use a native vector load/store when the access is naturally aligned. Other
+// widths and unaligned accesses fall back to scalar lane access.
+template <typename T, std::size_t N>
+__device__ simd<T, N> native_load(const T* ptr) {
+  using Ops = detail::NativeVectorOps<T, N>;
+  if constexpr (Ops::supported) {
+    if (reinterpret_cast<std::uintptr_t>(ptr) % Ops::alignment == 0)
+      return Ops::load(ptr);
+  }
+  simd<T, N> result{};
+  for (std::size_t i = 0; i < N; ++i) result.lanes[i] = ptr[i];
+  return result;
+}
+
+template <typename T, std::size_t N>
+__device__ void native_store(T* ptr, const simd<T, N>& value) {
+  using Ops = detail::NativeVectorOps<T, N>;
+  if constexpr (Ops::supported) {
+    if (reinterpret_cast<std::uintptr_t>(ptr) % Ops::alignment == 0) {
+      Ops::store(ptr, value);
+      return;
+    }
+  }
+  for (std::size_t i = 0; i < N; ++i) ptr[i] = value.lanes[i];
+}
+#else
+template <typename T, std::size_t N>
+simd<T, N> native_load(const T* ptr) {
+  simd<T, N> result{};
+  for (std::size_t i = 0; i < N; ++i) result.lanes[i] = ptr[i];
+  return result;
+}
+
+template <typename T, std::size_t N>
+void native_store(T* ptr, const simd<T, N>& value) {
+  for (std::size_t i = 0; i < N; ++i) ptr[i] = value.lanes[i];
+}
+#endif
 
 namespace detail {
 
@@ -251,6 +390,7 @@ __co_any__ simd<U, N> cast(const simd<T, N>& value) {
   return detail::cast_impl<U>(value, std::make_index_sequence<N>{});
 }
 
+} // namespace vec
 } // namespace choreo
 
 #endif // __CHOREO_VEC_RUNTIME_H__

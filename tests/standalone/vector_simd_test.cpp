@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 TEST(VectorSimd, SplatAndLaneAccess) {
-  auto value = choreo::splat<int, 4>(7);
+  auto value = choreo::vec::splat<int, 4>(7);
   EXPECT_EQ(value[0], 7);
   EXPECT_EQ(value[3], 7);
   value[2] = 11;
@@ -11,11 +11,11 @@ TEST(VectorSimd, SplatAndLaneAccess) {
 }
 
 TEST(VectorSimd, IotaAndArithmetic) {
-  auto lane = choreo::iota<int, 4>(1, 2);
+  auto lane = choreo::vec::iota<int, 4>(1, 2);
   EXPECT_EQ(lane[0], 1);
   EXPECT_EQ(lane[3], 7);
 
-  auto sum = lane + choreo::splat<int, 4>(3);
+  auto sum = lane + choreo::vec::splat<int, 4>(3);
   EXPECT_EQ(sum[0], 4);
   EXPECT_EQ(sum[3], 10);
 
@@ -24,12 +24,12 @@ TEST(VectorSimd, IotaAndArithmetic) {
 }
 
 TEST(VectorSimd, CompareMaskAndSelect) {
-  auto lane = choreo::iota<int, 4>(0, 1);
+  auto lane = choreo::vec::iota<int, 4>(0, 1);
   auto predicate = lane < 2;
   EXPECT_TRUE(predicate[0]);
   EXPECT_FALSE(predicate[2]);
 
-  auto selected = choreo::select(predicate, lane, choreo::splat<int, 4>(-1));
+  auto selected = choreo::vec::select(predicate, lane, choreo::vec::splat<int, 4>(-1));
   EXPECT_EQ(selected[0], 0);
   EXPECT_EQ(selected[1], 1);
   EXPECT_EQ(selected[2], -1);
@@ -41,8 +41,8 @@ TEST(VectorSimd, CompareMaskAndSelect) {
 }
 
 TEST(VectorSimd, CastPreservesLanes) {
-  auto values = choreo::simd<int, 4>{{1, 2, 3, 4}};
-  auto converted = choreo::cast<float>(values);
+  auto values = choreo::vec::simd<int, 4>{{1, 2, 3, 4}};
+  auto converted = choreo::vec::cast<float>(values);
   EXPECT_FLOAT_EQ(converted[0], 1.0f);
   EXPECT_FLOAT_EQ(converted[3], 4.0f);
 }

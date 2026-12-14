@@ -212,7 +212,7 @@ struct TargetInfo {
 
 class Target {
 public:
-  virtual ~Target() {};
+  virtual ~Target(){};
 
   // Target hooks -- keep these abstract
   virtual const std::string Name() const = 0;
@@ -560,7 +560,8 @@ public:
   // function the device headers never declare.  is_vector distinguishes the
   // vector form of the call from the scalar one, since the two may be spelled
   // with different device entry points and can therefore have different arch
-  // requirements.
+  // requirements. element_type allows a target to admit only element types
+  // for which it has a correct lowering.
   //
   // Note this is the mirror image of IsLibCallSupported: the set of
   // arithmetic builtins is open-ended (each code generator maps the names it
@@ -569,7 +570,8 @@ public:
   // without arch-gated builtins keep the default.
   virtual bool IsArithBuiltinSupported(const ArchId& /*arch*/,
                                        const std::string& /*name*/,
-                                       bool /*is_vector*/) const {
+                                       bool /*is_vector*/,
+                                       BaseType /*element_type*/) const {
     return true;
   }
   // Whether this target enables target-library lowering by default.

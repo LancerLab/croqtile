@@ -1,0 +1,14 @@
+// RUN: choreo -t cute -arch=sm_86 -es %s -o - | FileCheck %s
+
+__co__ void explicit_vector_memory_native() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f32[4] data;
+      local f32[4] result;
+      values = vec.load<4>(data.at(0));
+      vec.store<4>(result.at(0), values);
+    }
+}
+
+// CHECK: choreo::vec::simd<float, 4> values = choreo::vec::native_load<float, 4>(
+// CHECK: choreo::vec::native_store<float, 4>(

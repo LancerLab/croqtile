@@ -1,0 +1,11 @@
+// RUN: not choreo -t cute -arch=sm_86 -sa=CHECK %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_builtin_integer_unsupported() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      x = __to<s32>(vec.iota<4>);
+      y = __sqrt(x);
+    }
+}
+
+// CHECK: error: '__sqrt' is not supported by the current target 'cute' (arch: sm_86).

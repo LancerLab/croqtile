@@ -12,9 +12,9 @@ __co__ void explicit_vector_compute() {
     }
 }
 
-// CHECK: choreo::simd<int, 4> lane = choreo::iota<int, 4>(0, 1);
-// CHECK: choreo::simd<float, 4> values = choreo::splat<float, 4>(1.500000f);
-// CHECK: choreo::simd<float, 4> scaled = values * 2.000000f;
-// CHECK: choreo::mask<4> mask = lane < 2;
-// CHECK: choreo::simd<float, 4> selected = choreo::select(mask, scaled, choreo::splat<float, 4>(0.000000f));
-// CHECK: choreo::simd<int, 4> converted = choreo::cast<int>(selected);
+// CHECK: choreo::vec::simd<int, 4> lane = choreo::vec::iota<int, 4>(0, 1);
+// CHECK: choreo::vec::simd<float, 4> values = choreo::vec::splat<float, 4>(1.500000f);
+// CHECK: choreo::vec::simd<float, 4> scaled = values * 2.000000f;
+// CHECK: choreo::vec::mask<4> mask = lane < 2;
+// CHECK: choreo::vec::simd<float, 4> selected = choreo::vec::select(mask, scaled, choreo::vec::splat<float, 4>(0.000000f));
+// CHECK: choreo::vec::simd<int, 4> converted = choreo::vec::cast<int>(selected);

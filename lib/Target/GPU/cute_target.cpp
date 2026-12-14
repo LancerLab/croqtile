@@ -134,11 +134,17 @@ public:
     return result;
   }
 
-  bool IsArithBuiltinSupported(const ArchId& /*arch*/,
-                               const std::string& /*name*/,
-                               bool is_vector) const override {
-    // Vector builtins are added only together with their target lowering.
-    return !is_vector;
+  bool IsArithBuiltinSupported(const ArchId& /*arch*/, const std::string& name,
+                               bool is_vector,
+                               BaseType element_type) const override {
+    if (!is_vector) return true;
+    if (name == "__min" || name == "__max")
+      return element_type == BaseType::F32 || element_type == BaseType::S32 ||
+             element_type == BaseType::U32;
+    if (element_type != BaseType::F32) return false;
+    // Lane-wise float math builtins with an available runtime implementation.
+    return name == "__exp2f" || name == "__sqrt" || name == "__rsqrt" ||
+           name == "__fabs" || name == "__fmaf";
   }
 
   // The fragment lowering reduces along the last dimension only, and it

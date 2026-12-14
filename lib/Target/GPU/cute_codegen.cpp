@@ -2475,8 +2475,8 @@ const std::string CuteCodeGen::VectorTypeSTR(const ptr<Type>& ty) const {
   auto vty = dyn_cast<VectorType>(ty);
   assert(vty && "expecting a vector type.");
   auto lanes = std::to_string(vty->ElemCount());
-  if (vty->ElemType() == BaseType::BOOL) return "choreo::mask<" + lanes + ">";
-  return std::string("choreo::simd<") + NameBaseType(vty->ElemType()) + ", " +
+  if (vty->ElemType() == BaseType::BOOL) return "choreo::vec::mask<" + lanes + ">";
+  return std::string("choreo::vec::simd<") + NameBaseType(vty->ElemType()) + ", " +
          lanes + ">";
 }
 
@@ -2546,14 +2546,10 @@ std::string CuteCodeGen::VectorMemoryLoadSTR(AST::VectorMemory& memory) const {
   if (!lanes || lanes != vty->ElemCount())
     choreo_unreachable("explicit vector load lane count mismatch.");
 
+  auto addr = VectorMemoryAddressSTR(*memory.Address(), 0);
   std::ostringstream oss;
-  oss << "choreo::simd<" << NameBaseType(vty->ElemType()) << ", " << lanes
-      << ">{{";
-  for (size_t lane = 0; lane < lanes; ++lane) {
-    if (lane) oss << ", ";
-    oss << "*(" << VectorMemoryAddressSTR(*memory.Address(), lane) << ")";
-  }
-  oss << "}}";
+  oss << "choreo::vec::native_load<" << NameBaseType(vty->ElemType()) << ", "
+      << lanes << ">(" << addr << ")";
   return oss.str();
 }
 
@@ -2567,23 +2563,14 @@ bool CuteCodeGen::Visit(AST::VectorMemory& n) {
   if (!lanes) choreo_unreachable("explicit vector store without a lane count.");
 
   auto value_ty = NodeType(*n.Value());
-  bool value_is_vector = IsActualVectorType(value_ty);
+  auto elem_ty = ScalarOrVectorElementType(value_ty);
   std::string value = ExprSTR(n.Value(), false);
-  if (value_is_vector) {
-    auto temp = symtab.GetAnonName();
-    ds << d_indent << VectorTypeSTR(value_ty) << " " << temp << " = " << value
-       << ";\n";
-    value = temp;
-  }
-
-  for (size_t lane = 0; lane < lanes; ++lane) {
-    ds << d_indent << "*(" << VectorMemoryAddressSTR(*address, lane) << ") = ";
-    if (value_is_vector)
-      ds << value << "[" << lane << "]";
-    else
-      ds << value;
-    ds << ";\n";
-  }
+  if (!IsActualVectorType(value_ty))
+    value = "choreo::vec::splat<" + std::string(NameBaseType(elem_ty)) + ", " +
+            std::to_string(lanes) + ">(" + value + ")";
+  ds << d_indent << "choreo::vec::native_store<" << NameBaseType(elem_ty) << ", "
+     << lanes << ">(" << VectorMemoryAddressSTR(*address, 0) << ", " << value
+     << ");\n";
   return true;
 }
 
@@ -11481,7 +11468,7 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
     auto elem = NameBaseType(vty->ElemType());
     auto lanes = std::to_string(vty->ElemCount());
     if (vi->IsSplat()) {
-      return std::string("choreo::splat<") + elem + ", " + lanes + ">(" +
+      return std::string("choreo::vec::splat<") + elem + ", " + lanes + ">(" +
              OpExprSTR(vi->Start(), "", true, is_host) + ")";
     }
     auto start = vi->HasAffineArgs() ? OpExprSTR(vi->Start(), "", true, is_host)
@@ -11489,7 +11476,7 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
     auto stride = vi->HasAffineArgs()
                       ? OpExprSTR(vi->Stride(), "", true, is_host)
                       : std::string("1");
-    return std::string("choreo::iota<") + elem + ", " + lanes + ">(" + start +
+    return std::string("choreo::vec::iota<") + elem + ", " + lanes + ">(" + start +
            ", " + stride + ")";
   }
 
@@ -11751,7 +11738,7 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
       if (ce->IsForeignCast())
         choreo_unreachable(
             "foreign casts are not supported on explicit vectors.");
-      return std::string("choreo::cast<") + NameBaseType(ce->ToType()) + ">(" +
+      return std::string("choreo::vec::cast<") + NameBaseType(ce->ToType()) + ">(" +
              OpExprSTR(ce->GetR(), "", true, is_host) + ")";
     }
     if (ce->IsForeignCast())
@@ -11983,13 +11970,13 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
           auto value = OpExprSTR(arm, "", true, is_host);
           if (auto vty = dyn_cast<VectorType>(arm_ty)) {
             if (vty->ElemType() == result_elem) return value;
-            return std::string("choreo::cast<") + NameBaseType(result_elem) +
+            return std::string("choreo::vec::cast<") + NameBaseType(result_elem) +
                    ">(" + value + ")";
           }
-          return std::string("choreo::splat<") + NameBaseType(result_elem) +
+          return std::string("choreo::vec::splat<") + NameBaseType(result_elem) +
                  ", " + lanes + ">(" + value + ")";
         };
-        oss << "choreo::select(" << OpExprSTR(expr->GetC(), "", true, is_host)
+        oss << "choreo::vec::select(" << OpExprSTR(expr->GetC(), "", true, is_host)
             << ", " << ArmSTR(expr->GetL()) << ", " << ArmSTR(expr->GetR())
             << ")";
       } else {
@@ -12060,6 +12047,43 @@ const std::string CuteCodeGen::CallSTR(AST::Call& n) const {
       return "(choreo::nv_cute::numerics::" + func_name + ")";
     return "choreo::nv_cute::numerics::" + func_name;
   };
+
+  if (n.IsArith()) {
+    if (auto vty = dyn_cast<VectorType>(n.GetType())) {
+      auto scalar_name = func_name(n.function->name);
+      auto result_type = "choreo::vec::simd<" + std::string(NameBaseType(vty->ElemType())) +
+                          ", " + std::to_string(vty->ElemCount()) + ">";
+      std::ostringstream lanes;
+      lanes << "[](";
+      for (size_t arg_index = 0; arg_index < n.GetArguments().size();
+           ++arg_index) {
+        if (arg_index) lanes << ", ";
+        lanes << "auto&& a" << arg_index;
+      }
+      lanes << ") -> " << result_type << " { return " << result_type << "{{";
+      for (size_t lane = 0; lane < vty->ElemCount(); ++lane) {
+        if (lane) lanes << ", ";
+        lanes << scalar_name << "(";
+        size_t arg_index = 0;
+        for (auto& arg : n.GetArguments()) {
+          if (arg_index) lanes << ", ";
+          lanes << "a" << arg_index;
+          if (isa<VectorType>(NodeType(*arg)))
+            lanes << "[" << lane << "]";
+          ++arg_index;
+        }
+        lanes << ")";
+      }
+      lanes << "}}; }(";
+      size_t arg_index = 0;
+      for (auto& arg : n.GetArguments()) {
+        if (arg_index++) lanes << ", ";
+        lanes << OpExprSTR(arg, "", true, IsHost());
+      }
+      lanes << ")";
+      return lanes.str();
+    }
+  }
 
   oss << func_name(n.function->name);
 
