@@ -1,0 +1,32 @@
+// REQUIRES: TARGET-AMDGPU
+// RUN: choreo -gs %target %amdgpu_arch %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+#include <iostream>
+
+__co__ f32[4] explicit_vector_unaligned_e2e() {
+  f32[4] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f32[8] data;
+      local f32[4] result;
+      vec.store<4>(data.at(0), vec.fill<4>(1.0f));
+      vec.store<4>(data.at(4), vec.fill<4>(2.0f));
+      values = vec.load<4>(data.at(1));
+      vec.store<4>(result.at(0), values);
+      dma.copy result => output;
+    }
+  return output;
+}
+
+int main() {
+  auto output = explicit_vector_unaligned_e2e();
+  float expected[4] = {1.0f, 1.0f, 1.0f, 2.0f};
+  bool passed = true;
+  for (int i = 0; i < 4; ++i) passed = passed && output[i] == expected[i];
+  std::cout << (passed ? "PASS: explicit-vector-unaligned"
+                       : "FAIL: explicit-vector-unaligned")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: explicit-vector-unaligned

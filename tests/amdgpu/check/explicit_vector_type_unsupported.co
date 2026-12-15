@@ -1,0 +1,10 @@
+// RUN: not choreo -t hip -arch=gfx1030 -sa=CHECK %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_type_unsupported(f16 [16] input) {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      values = vec.load<4>(input.at(0));
+    }
+}
+
+// CHECK: error: target 'hip' (arch: gfx1030) does not support vector<f16,4> as a data vector: unsupported_vector_element_type.

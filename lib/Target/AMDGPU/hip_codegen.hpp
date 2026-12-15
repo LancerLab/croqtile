@@ -97,6 +97,7 @@ public:
   bool Visit(AST::Fence&) override;
   bool Visit(AST::Call&) override;
   bool Visit(AST::NamedVariableDecl&) override;
+  bool Visit(AST::VectorMemory&) override;
   bool Visit(AST::NamedTypeDecl&) override;
   bool Visit(AST::CppSourceCode& n) override;
   bool Visit(AST::ChoreoFunction&) override;
@@ -209,6 +210,13 @@ private:
   void EmitPreSiteAssertions(AST::Node& n);
   void EmitPostSiteAssertions(AST::Node& n);
 
+  const std::string VectorTypeSTR(const ptr<Type>& ty) const;
+  std::string VectorLaneIndexSTR(const ptr<AST::Node>& index,
+                                 size_t lane) const;
+  size_t VectorMemoryLaneCount(const AST::DataAccess& address) const;
+  std::string VectorMemoryAddressSTR(const AST::DataAccess& address,
+                                     size_t lane) const;
+  std::string VectorMemoryLoadSTR(AST::VectorMemory& memory) const;
   const std::string ExprSTR(AST::ptr<AST::Node>, bool is_host = true) const;
   const std::string OpExprSTR(AST::ptr<AST::Node>, const std::string&, bool,
                               bool) const;

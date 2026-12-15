@@ -1,0 +1,20 @@
+// RUN: choreo -t hip -arch=gfx1030 -es %s -o - | FileCheck --match-full-lines %s
+
+__co__ void explicit_vector_compute() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      lane = vec.iota<4>;
+      values = vec.fill<4>(1.5f);
+      scaled = values * 2.0f;
+      mask = lane < 2;
+      selected = mask ? scaled : 0.0f;
+      converted = __to<s32>(selected);
+    }
+}
+
+// CHECK: choreo::vec::simd<int, 4> lane = choreo::vec::iota<int, 4>(0, 1);
+// CHECK: choreo::vec::simd<float, 4> values = choreo::vec::splat<float, 4>(1.500000f);
+// CHECK: choreo::vec::simd<float, 4> scaled = (values * 2.000000f);
+// CHECK: choreo::vec::mask<4> mask = (lane < 2);
+// CHECK: choreo::vec::simd<float, 4> selected = choreo::vec::select(mask, scaled, choreo::vec::splat<float, 4>(0.000000f));
+// CHECK: choreo::vec::simd<int, 4> converted = choreo::vec::cast<int>(selected);

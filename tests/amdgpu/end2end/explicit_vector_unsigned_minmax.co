@@ -1,0 +1,38 @@
+// REQUIRES: TARGET-AMDGPU
+// RUN: choreo -gs %target %amdgpu_arch %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+#include <iostream>
+
+__co__ u32[4] explicit_vector_unsigned_minmax_e2e(u32[4] input) {
+  u32[4] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local u32[4] data;
+      local u32[4] result;
+      dma.copy input => data;
+
+      values = vec.load<4>(data.at(0));
+      threshold = vec.fill<4>(10u);
+      maxs = __max(values, threshold);
+      mins = __min(values, threshold);
+      vec.store(result.at(0), maxs - mins);
+
+      dma.copy result => output;
+    }
+  return output;
+}
+
+int main() {
+  unsigned int input[4] = {1u, 10u, 20u, 3u};
+  auto output =
+      explicit_vector_unsigned_minmax_e2e(choreo::make_spanview(input));
+  unsigned int expected[4] = {9u, 0u, 10u, 7u};
+  bool passed = true;
+  for (int i = 0; i < 4; ++i) passed = passed && output[i] == expected[i];
+  std::cout << (passed ? "PASS: explicit-vector-unsigned-minmax"
+                       : "FAIL: explicit-vector-unsigned-minmax")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: explicit-vector-unsigned-minmax

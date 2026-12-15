@@ -1,0 +1,44 @@
+// RUN: choreo -t hip -arch=gfx1030 -es %s -o - | FileCheck %s
+
+__co__ void explicit_vector_builtins() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      x = __to<f32>(vec.iota<4>(1));
+      y = vec.fill<4>(2.0f);
+      a = __exp2f(x);
+      b = __sqrt(y);
+      c = __rsqrt(y);
+      d = __min(x, y);
+      e = __max(x, y);
+      f = __fabs(x);
+      g = __fmaf(x, y, vec.fill<4>(1.0f));
+    }
+}
+
+// CHECK: choreo::vec::simd<float, 4> a = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: exp2f(a0[3])
+// CHECK: choreo::vec::simd<float, 4> b = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: sqrtf(a0[3])
+// CHECK: choreo::vec::simd<float, 4> c = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: rsqrtf(a0[3])
+// CHECK: choreo::vec::simd<float, 4> d = [](auto&& a0, auto&& a1) -> choreo::vec::simd<float, 4>
+// CHECK: fminf(a0[3], a1[3])
+// CHECK: choreo::vec::simd<float, 4> e = [](auto&& a0, auto&& a1) -> choreo::vec::simd<float, 4>
+// CHECK: fmaxf(a0[3], a1[3])
+// CHECK: choreo::vec::simd<float, 4> f = [](auto&& a0) -> choreo::vec::simd<float, 4>
+// CHECK: fabsf(a0[3])
+// CHECK: choreo::vec::simd<float, 4> g = [](auto&& a0, auto&& a1, auto&& a2) -> choreo::vec::simd<float, 4>
+// CHECK: fmaf(a0[3], a1[3], a2[3])
+
+__co__ void scalar_builtins(f32 [64] a) {
+  parallel p by 64 : thread {
+    a.at(p) = __min(a.at(p), 2.0f);
+    a.at(p) = __max(a.at(p), 2.0f);
+    a.at(p) = __exp2f(a.at(p));
+  }
+}
+
+// CHECK: __choreo_device_scalar_builtins
+// CHECK: fminf(
+// CHECK: fmaxf(
+// CHECK: exp2f(

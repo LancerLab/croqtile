@@ -29,7 +29,8 @@ bool HIPCodeGen::ShouldEmitLineDirective(AST::Node& n) const {
          isa<AST::Trigger>(&n) || isa<AST::Break>(&n) ||
          isa<AST::Continue>(&n) || isa<AST::Rotate>(&n) ||
          isa<AST::Synchronize>(&n) || isa<AST::Call>(&n) ||
-         isa<AST::NamedVariableDecl>(&n) || isa<AST::Return>(&n);
+         isa<AST::VectorMemory>(&n) || isa<AST::NamedVariableDecl>(&n) ||
+         isa<AST::Return>(&n);
 }
 
 void HIPCodeGen::EmitLineDirective(AST::Node& n) {
@@ -1446,6 +1447,23 @@ bool HIPCodeGen::Visit(AST::Assignment& n) {
           fname, {InScopeName(name), GetSymbolType(name), ref});
   }
 
+  if (isa<VectorType>(nty)) {
+    assert(!IsHost() && "explicit vectors are device-side values.");
+    if (n.AssignToDataElement())
+      choreo_unreachable("explicit vector stores use vec.store.");
+    auto name = n.GetName();
+    auto scoped_name = InScopeName(name);
+    ds << d_indent;
+    if (ssm.HasDeviceName(scoped_name)) {
+      ds << SSMName(scoped_name, false);
+    } else {
+      ds << VectorTypeSTR(nty) << " " << name;
+      ssm.MapDeviceSymbolIfNotExist(scoped_name, name);
+    }
+    ds << " = " << ExprSTR(n.value, false) << ";\n";
+    return true;
+  }
+
   auto& os = Stream();
   auto& indent = Indent();
 
@@ -1553,6 +1571,113 @@ bool HIPCodeGen::Visit(AST::Assignment& n) {
 }
 
 // ============================================================================
+// Explicit vector support
+// ============================================================================
+
+const std::string HIPCodeGen::VectorTypeSTR(const ptr<Type>& ty) const {
+  auto vty = dyn_cast<VectorType>(ty);
+  assert(vty && "expecting a vector type.");
+  auto lanes = std::to_string(vty->ElemCount());
+  if (vty->ElemType() == BaseType::BOOL)
+    return "choreo::vec::mask<" + lanes + ">";
+  return std::string("choreo::vec::simd<") + HIPNameBaseType(vty->ElemType()) +
+         ", " + lanes + ">";
+}
+
+std::string HIPCodeGen::VectorLaneIndexSTR(const ptr<AST::Node>& index,
+                                           size_t lane) const {
+  ptr<AST::Node> ref = index;
+  if (auto expr = dyn_cast<AST::Expr>(index); expr && expr->IsReference())
+    ref = expr->GetReference();
+
+  if (auto vi = dyn_cast<AST::VectorIndex>(ref)) {
+    if (vi->IsSplat()) return OpExprSTR(vi->Start(), "", true, false);
+    if (vi->HasAffineArgs()) {
+      auto start = OpExprSTR(vi->Start(), "", true, false);
+      auto stride = OpExprSTR(vi->Stride(), "", true, false);
+      return "(" + start + ") + " + std::to_string(lane) + " * (" + stride +
+             ")";
+    }
+    return std::to_string(lane);
+  }
+
+  auto value = OpExprSTR(index, "", true, false);
+  if (isa<VectorType>(NodeType(*index)))
+    return value + "[" + std::to_string(lane) + "]";
+  return value;
+}
+
+size_t HIPCodeGen::VectorMemoryLaneCount(const AST::DataAccess& address) const {
+  for (const auto& index : address.GetIndices())
+    if (auto vty = dyn_cast<VectorType>(NodeType(*index)))
+      return vty->ElemCount();
+  return 0;
+}
+
+std::string HIPCodeGen::VectorMemoryAddressSTR(const AST::DataAccess& address,
+                                               size_t lane) const {
+  if (address.AccessArrayElement())
+    choreo_unreachable("explicit vector span-array access is not supported.");
+
+  auto sty = GetSpannedType(GetSymbolType(address.GetDataName()));
+  assert(sty && "explicit vector memory requires a spanned buffer.");
+  auto base = "(" + std::string(HIPNameBaseType(sty->ElementType())) + " *)" +
+              ExprSTR(address.data, false);
+  const auto& strides = sty->GetStrides();
+  assert(strides.size() == address.GetIndices().size() &&
+         "explicit vector memory requires one stride per address coordinate.");
+
+  std::ostringstream offset;
+  size_t dim = 0;
+  for (const auto& index : address.GetIndices()) {
+    auto value = VectorLaneIndexSTR(index, lane);
+    auto stride = strides[dim];
+    if (!sbe::ceq(stride, sbe::nu(1)))
+      offset << " + (" << value << ") * " << ValueSTR(stride);
+    else
+      offset << " + (" << value << ")";
+    ++dim;
+  }
+  return "(" + base + offset.str() + ")";
+}
+
+std::string HIPCodeGen::VectorMemoryLoadSTR(AST::VectorMemory& memory) const {
+  assert(memory.IsLoad() && "expecting a vector load.");
+  auto vty = dyn_cast<VectorType>(NodeType(memory));
+  if (!vty) choreo_unreachable("explicit vector load without a vector type.");
+  auto lanes = VectorMemoryLaneCount(*memory.Address());
+  if (!lanes || lanes != vty->ElemCount())
+    choreo_unreachable("explicit vector load lane count mismatch.");
+
+  auto addr = VectorMemoryAddressSTR(*memory.Address(), 0);
+  std::ostringstream oss;
+  oss << "choreo::vec::native_load<" << HIPNameBaseType(vty->ElemType()) << ", "
+      << lanes << ">(" << addr << ")";
+  return oss.str();
+}
+
+bool HIPCodeGen::Visit(AST::VectorMemory& n) {
+  TraceEachVisit(n);
+  if (n.IsLoad()) return true;
+  assert(!IsHost() && "explicit vector stores are device-side operations.");
+
+  auto address = n.Address();
+  auto lanes = VectorMemoryLaneCount(*address);
+  if (!lanes) choreo_unreachable("explicit vector store without a lane count.");
+
+  auto value_ty = NodeType(*n.Value());
+  auto elem_ty = ScalarOrVectorElementType(value_ty);
+  std::string value = ExprSTR(n.Value(), false);
+  if (!isa<VectorType>(value_ty))
+    value = "choreo::vec::splat<" + std::string(HIPNameBaseType(elem_ty)) +
+            ", " + std::to_string(lanes) + ">(" + value + ")";
+  ds << d_indent << "choreo::vec::native_store<" << HIPNameBaseType(elem_ty)
+     << ", " << lanes << ">(" << VectorMemoryAddressSTR(*address, 0) << ", "
+     << value << ");\n";
+  return true;
+}
+
+// ============================================================================
 // NamedVariableDecl
 // ============================================================================
 
@@ -1574,6 +1699,18 @@ bool HIPCodeGen::Visit(AST::NamedVariableDecl& n) {
     updating_cgi.AddSymbolDetail(fname, {sname, GetSymbolType(sym), true});
   else
     updating_cgi.AddSymbolDetail(fname, {sname, GetSymbolType(sym), ref});
+
+  if (isa<VectorType>(nty)) {
+    assert(!IsHost() && "explicit vectors are device-side values.");
+    ds << d_indent << VectorTypeSTR(nty) << " " << sym;
+    if (n.init_expr)
+      ds << " = " << ExprSTR(n.init_expr, false);
+    else
+      ds << " = {}";
+    ds << ";\n";
+    ssm.MapDeviceSymbolIfNotExist(sname, sym);
+    return true;
+  }
 
   if (auto sty = dyn_cast<SpannedType>(nty)) {
     auto sto = sty->GetStorage();
@@ -2035,6 +2172,31 @@ const std::string HIPCodeGen::ExprSTR(AST::ptr<AST::Node> n,
                                       bool is_host) const {
   if (!n) return "";
 
+  if (auto vm = dyn_cast<AST::VectorMemory>(n)) {
+    if (is_host)
+      choreo_unreachable("explicit vector memory cannot be emitted on host.");
+    if (!vm->IsLoad())
+      choreo_unreachable("vector store cannot be used as an expression.");
+    return VectorMemoryLoadSTR(*vm);
+  }
+  if (auto vi = dyn_cast<AST::VectorIndex>(n)) {
+    if (is_host)
+      choreo_unreachable("explicit vector index cannot be emitted on host.");
+    auto vty = cast<VectorType>(NodeType(*vi));
+    auto elem = HIPNameBaseType(vty->ElemType());
+    auto lanes = std::to_string(vty->ElemCount());
+    if (vi->IsSplat()) {
+      return std::string("choreo::vec::splat<") + elem + ", " + lanes + ">(" +
+             ExprSTR(vi->Start(), is_host) + ")";
+    }
+    auto start =
+        vi->HasAffineArgs() ? ExprSTR(vi->Start(), is_host) : std::string("0");
+    auto stride =
+        vi->HasAffineArgs() ? ExprSTR(vi->Stride(), is_host) : std::string("1");
+    return std::string("choreo::vec::iota<") + elem + ", " + lanes + ">(" +
+           start + ", " + stride + ")";
+  }
+
   if (auto lit = dyn_cast<AST::IntLiteral>(n))
     return std::visit([](auto v) { return std::to_string(v); }, lit->value);
   if (auto lit = dyn_cast<AST::FloatLiteral>(n)) { return lit->SourceSTR(); }
@@ -2057,6 +2219,13 @@ const std::string HIPCodeGen::ExprSTR(AST::ptr<AST::Node> n,
     return id->name;
   }
   if (auto ce = dyn_cast<AST::CastExpr>(n)) {
+    if (isa<VectorType>(NodeType(*ce->GetR()))) {
+      if (ce->IsForeignCast())
+        choreo_unreachable(
+            "foreign casts are not supported on explicit vectors.");
+      return std::string("choreo::vec::cast<") + HIPNameBaseType(ce->ToType()) +
+             ">(" + ExprSTR(ce->GetR(), is_host) + ")";
+    }
     if (ce->IsForeignCast())
       return "((" + ce->ForeignType() + ")" + ExprSTR(ce->GetR(), is_host) +
              ")";
@@ -2109,14 +2278,34 @@ const std::string HIPCodeGen::ExprSTR(AST::ptr<AST::Node> n,
       return ExprSTR(expr->GetL(), is_host) + "[" +
              ExprSTR(expr->GetR(), is_host) + "]";
     }
+    if (expr->IsTernary()) {
+      if (isa<VectorType>(NodeType(*expr->GetC()))) {
+        auto result_ty = cast<VectorType>(NodeType(*expr));
+        auto result_elem = result_ty->ElemType();
+        auto lanes = std::to_string(result_ty->ElemCount());
+        auto ArmSTR = [&](const ptr<AST::Node>& arm) {
+          auto arm_ty = NodeType(*arm);
+          auto value = OpExprSTR(arm, "", true, is_host);
+          if (auto vty = dyn_cast<VectorType>(arm_ty)) {
+            if (vty->ElemType() == result_elem) return value;
+            return std::string("choreo::vec::cast<") +
+                   HIPNameBaseType(result_elem) + ">(" + value + ")";
+          }
+          return std::string("choreo::vec::splat<") +
+                 HIPNameBaseType(result_elem) + ", " + lanes + ">(" + value +
+                 ")";
+        };
+        return "choreo::vec::select(" +
+               OpExprSTR(expr->GetC(), "", true, is_host) + ", " +
+               ArmSTR(expr->GetL()) + ", " + ArmSTR(expr->GetR()) + ")";
+      }
+      return "(" + ExprSTR(expr->GetC(), is_host) + " ? " +
+             ExprSTR(expr->GetL(), is_host) + " : " +
+             ExprSTR(expr->GetR(), is_host) + ")";
+    }
     if (expr->IsBinary()) {
       return "(" + ExprSTR(expr->GetL(), is_host) + " " +
              Choreo::STR(expr->op) + " " + ExprSTR(expr->GetR(), is_host) + ")";
-    }
-    if (op == Op::Select) {
-      return "(" + ExprSTR(expr->GetL(), is_host) + " ? " +
-             ExprSTR(expr->GetR(), is_host) + " : " +
-             ExprSTR(expr->GetR(), is_host) + ")";
     }
     if (op == Op::UBound) {
       auto lty = NodeType(*expr->GetL());
@@ -2259,25 +2448,135 @@ const std::string HIPCodeGen::CallSTR(AST::Call& n) const {
 
   if (n.IsArith()) {
     static const std::unordered_map<std::string, std::string> arith_map = {
-        {"__sqrt", "sqrtf"},        {"__rsqrt", "rsqrtf"},
-        {"__exp", "expf"},          {"__expm1", "expm1f"},
-        {"__log", "logf"},          {"__log1p", "log1pf"},
-        {"__pow", "powf"},          {"__sin", "sinf"},
-        {"__cos", "cosf"},          {"__tan", "tanf"},
-        {"__asin", "asinf"},        {"__acos", "acosf"},
-        {"__atan", "atanf"},        {"__atan2", "atan2f"},
-        {"__sinh", "sinhf"},        {"__cosh", "coshf"},
-        {"__tanh", "tanhf"},        {"__ceil", "ceilf"},
-        {"__floor", "floorf"},      {"__round", "roundf"},
-        {"__abs", "fabsf"},         {"__fabs", "fabsf"},
-        {"__fmod", "fmodf"},        {"__fmax", "fmaxf"},
-        {"__fmin", "fminf"},        {"__fmaf", "fmaf"},
-        {"__frcp_rn", "__frcp_rn"}, {"__isfinite", "isfinite"},
-        {"__sign", "__fsignbit"},   {"__gelu", "__gelu"},
-        {"__sigmoid", "__sigmoid"}, {"__softplus", "__softplus"},
+        {"__sqrt", "sqrtf"},
+        {"__rsqrt", "rsqrtf"},
+        {"__exp", "expf"},
+        {"__exp2f", "exp2f"},
+        {"__expm1", "expm1f"},
+        {"__log", "logf"},
+        {"__log1p", "log1pf"},
+        {"__pow", "powf"},
+        {"__sin", "sinf"},
+        {"__cos", "cosf"},
+        {"__tan", "tanf"},
+        {"__asin", "asinf"},
+        {"__acos", "acosf"},
+        {"__atan", "atanf"},
+        {"__atan2", "atan2f"},
+        {"__sinh", "sinhf"},
+        {"__cosh", "coshf"},
+        {"__tanh", "tanhf"},
+        {"__ceil", "ceilf"},
+        {"__floor", "floorf"},
+        {"__round", "roundf"},
+        {"__abs", "fabsf"},
+        {"__fabs", "fabsf"},
+        {"__fmod", "fmodf"},
+        {"__fmax", "fmaxf"},
+        {"__fmin", "fminf"},
+        {"__fmaf", "fmaf"},
+        {"__frcp_rn", "__frcp_rn"},
+        {"__isfinite", "isfinite"},
+        {"__sign", "__fsignbit"},
+        {"__gelu", "__gelu"},
+        {"__sigmoid", "__sigmoid"},
+        {"__softplus", "__softplus"},
     };
-    auto it = arith_map.find(n.function->name);
-    std::string func = (it != arith_map.end()) ? it->second : n.function->name;
+
+    const auto& args = n.GetArguments();
+    const auto result_ty = n.GetType();
+    const auto result_vty = dyn_cast<VectorType>(result_ty);
+    const auto elem_type = result_vty ? result_vty->ElemType()
+                                      : ScalarOrVectorElementType(result_ty);
+    const bool is_minmax =
+        n.function->name == "__min" || n.function->name == "__max";
+    const auto mapped_name = [&]() -> std::string {
+      auto it = arith_map.find(n.function->name);
+      return (it != arith_map.end()) ? it->second : n.function->name;
+    };
+    const auto combine_minmax = [&](const std::string& lhs,
+                                    const std::string& rhs) -> std::string {
+      const bool is_min = n.function->name == "__min";
+      if (elem_type == BaseType::F32 || elem_type == BaseType::F64) {
+        const bool f64 = elem_type == BaseType::F64;
+        auto fn = is_min ? (f64 ? "fmin" : "fminf") : (f64 ? "fmax" : "fmaxf");
+        return std::string(fn) + "(" + lhs + ", " + rhs + ")";
+      }
+      return "((" + lhs + ")" + (is_min ? " < " : " > ") + "(" + rhs + ") ? (" +
+             lhs + ") : (" + rhs + "))";
+    };
+
+    if (result_vty) {
+      auto result_type = "choreo::vec::simd<" +
+                         std::string(HIPNameBaseType(result_vty->ElemType())) +
+                         ", " + std::to_string(result_vty->ElemCount()) + ">";
+      auto lane_arg = [&](size_t arg_index, size_t lane) -> std::string {
+        std::string value = "a" + std::to_string(arg_index);
+        if (isa<VectorType>(NodeType(*args[arg_index])))
+          value += "[" + std::to_string(lane) + "]";
+        return value;
+      };
+      auto scalar_lane_expr = [&](size_t lane) -> std::string {
+        if (is_minmax) {
+          assert(!args.empty() && "__min/__max expects arguments");
+          std::string value = lane_arg(0, lane);
+          for (size_t i = 1; i < args.size(); ++i)
+            value = combine_minmax(value, lane_arg(i, lane));
+          return value;
+        }
+        std::ostringstream call;
+        call << mapped_name() << "(";
+        for (size_t i = 0; i < args.size(); ++i) {
+          if (i) call << ", ";
+          call << lane_arg(i, lane);
+        }
+        call << ")";
+        return call.str();
+      };
+
+      std::ostringstream lanes;
+      lanes << "[](";
+      for (size_t i = 0; i < args.size(); ++i) {
+        if (i) lanes << ", ";
+        lanes << "auto&& a" << i;
+      }
+      lanes << ") -> " << result_type << " { return " << result_type << "{{";
+      for (size_t lane = 0; lane < result_vty->ElemCount(); ++lane) {
+        if (lane) lanes << ", ";
+        lanes << scalar_lane_expr(lane);
+      }
+      lanes << "}}; }(";
+      for (size_t i = 0; i < args.size(); ++i) {
+        if (i) lanes << ", ";
+        lanes << OpExprSTR(args[i], "", true, IsHost());
+      }
+      lanes << ")";
+      return lanes.str();
+    }
+
+    if (is_minmax) {
+      assert(!args.empty() && "__min/__max expects arguments");
+      if (args.size() == 1) return OpExprSTR(args[0], "", true, IsHost());
+      std::ostringstream call;
+      call << "[](";
+      for (size_t i = 0; i < args.size(); ++i) {
+        if (i) call << ", ";
+        call << "auto a" << i;
+      }
+      call << ") { return ";
+      std::string value = "a0";
+      for (size_t i = 1; i < args.size(); ++i)
+        value = combine_minmax(value, "a" + std::to_string(i));
+      call << value << "; }(";
+      for (size_t i = 0; i < args.size(); ++i) {
+        if (i) call << ", ";
+        call << OpExprSTR(args[i], "", true, IsHost());
+      }
+      call << ")";
+      return call.str();
+    }
+
+    std::string func = mapped_name();
     std::string result = func + "(";
     if (n.arguments) {
       for (size_t i = 0; i < n.arguments->Count(); i++) {

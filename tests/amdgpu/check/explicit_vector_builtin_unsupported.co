@@ -1,0 +1,11 @@
+// RUN: not choreo -t hip -arch=gfx1030 -sa=CHECK %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_builtin_unsupported() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      x = __to<f32>(vec.iota<4>);
+      y = __sin(x);
+    }
+}
+
+// CHECK: error: '__sin' is not supported by the current target 'hip' (arch: gfx1030).
