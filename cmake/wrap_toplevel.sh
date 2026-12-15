@@ -6,7 +6,7 @@
 set -e
 PKG_DIR="${1:?wrap_toplevel: package dir required}"
 
-for a in "$PKG_DIR"/choreo-*.tar.gz "$PKG_DIR"/choreo-*.zip; do
+for a in "$PKG_DIR"/choreo*-*.tar.gz "$PKG_DIR"/choreo*-*.zip; do
     [ -f "$a" ] || continue
     base="$(basename "$a")"
     name="${base%.zip}"
@@ -25,7 +25,12 @@ for a in "$PKG_DIR"/choreo-*.tar.gz "$PKG_DIR"/choreo-*.zip; do
     done
     case "$base" in
         *.tar.gz) tar czf "$a" -C "$tmp" "$name" ;;
-        *.zip)    (cd "$tmp" && zip -qr "$a" "$name") ;;
+        *.zip)
+            # Rebuild instead of appending; zip would otherwise retain the
+            # unwrapped entries alongside the new toplevel directory.
+            rm -f "$a"
+            (cd "$tmp" && zip -qr "$a" "$name")
+            ;;
     esac
     rm -rf "$tmp"
 done

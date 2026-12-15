@@ -1,6 +1,6 @@
 # Register Pressure Management in Hopper Prefill MHA/GQA Kernels
 
-Research comparing HPC-Ops (Tencent) and FlashAttention-3 (FA3) register
+Research comparing HPC-Ops and FlashAttention-3 (FA3) register
 pressure strategies for SM90a (Hopper) prefill attention.
 
 ---

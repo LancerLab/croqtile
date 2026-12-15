@@ -750,7 +750,11 @@ install(
 file(READ "${CMAKE_SOURCE_DIR}/VERSION.txt" CPACK_PACKAGE_VERSION)
 string(STRIP "${CPACK_PACKAGE_VERSION}" CPACK_PACKAGE_VERSION)
 
-set(CPACK_PACKAGE_NAME "choreo")
+set(CHOREO_PACKAGE_BASENAME "choreo" CACHE STRING
+    "Base name for the compiler package (alt-branding overrides this)")
+set(CHOREO_PACKAGE_DEB_NAME "choreo" CACHE STRING
+    "Debian package name for the compiler (alt-branding overrides this)")
+set(CPACK_PACKAGE_NAME "${CHOREO_PACKAGE_BASENAME}")
 set(CPACK_PACKAGE_VENDOR "Choreo Developers")
 set(CPACK_PACKAGE_CONTACT "https://github.com/tbd/choreo/issues")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
