@@ -1,0 +1,52 @@
+// RUN: co2ir %s | FileCheck %s
+
+// IRGen regression tests for break inside foreach loops and nested loops.
+
+// CHECK-LABEL: coir.kernel @test_foreach_break
+// CHECK: coir.foreach {{.*}} iter_args
+// CHECK: coir.break {{%[a-zA-Z0-9_]+}} : i32
+__co__ void test_foreach_break(s32 [4] buf) {
+  parallel p by 1 {
+    mutable s32 acc = 0;
+    foreach i in [4] {
+      acc = acc + 1;
+      if (i == 2) break;
+    }
+    buf.at(p) = acc;
+  }
+}
+
+// CHECK-LABEL: coir.kernel @test_nested_break
+// CHECK: scf.while
+// CHECK: coir.foreach {{.*}} iter_args
+// CHECK: coir.break {{%[a-zA-Z0-9_]+}} : i32
+__co__ void test_nested_break(s32 [4] buf) {
+  parallel p by 1 {
+    mutable s32 i = 0;
+    mutable s32 acc = 0;
+    while (i < 4) {
+      foreach j in [4] {
+        acc = acc + 1;
+        if (j == 2) break;
+      }
+      i = i + 1;
+    }
+    buf.at(p) = acc;
+  }
+}
+
+// CHECK-LABEL: coir.kernel @test_foreach_conditional_continue
+// CHECK: coir.foreach {{.*}} iter_args
+// CHECK: scf.if
+// CHECK: coir.continue {{%[a-zA-Z0-9_]+}} : i32
+// CHECK: coir.yield {{%[a-zA-Z0-9_]+}} : i32
+__co__ void test_foreach_conditional_continue(s32 [4] buf) {
+  parallel p by 1 {
+    mutable s32 acc = 0;
+    foreach i in [4] {
+      acc = acc + 1;
+      if (i == 2) continue;
+    }
+    buf.at(p) = acc;
+  }
+}

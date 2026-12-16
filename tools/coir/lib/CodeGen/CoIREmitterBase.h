@@ -24,6 +24,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -62,8 +63,19 @@ protected:
   unsigned nextId = 0;
   std::string lastSpmName;
   bool dynSpmEmitted = false;
+  // Per-loop emission context, innermost last. break/continue commit
+  // carriedVars; coir.while backedges/continues also re-emit condition-region
+  // operations tracked by condBlock.
+  struct LoopEmitContext {
+    llvm::SmallVector<std::string> carriedVars;
+    mlir::Block* condBlock = nullptr;
+  };
+  llvm::SmallVector<LoopEmitContext, 4> loopContextStack;
 
   llvm::raw_ostream& os() { return *os_; }
+  void emitLoopCarriedAssignments(mlir::ValueRange values);
+  void emitLoopCondRecompute();
+  virtual void emitLoopCondReassign(mlir::Operation* op);
 
   /// Reset emission state for a new module.
   void resetState();

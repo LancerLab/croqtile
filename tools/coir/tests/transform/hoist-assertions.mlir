@@ -160,7 +160,7 @@ coir.kernel @test_coir_while_conservative(
     coir.assert %check, "inside coir.while" <use> <hw_constraint>
     %c1 = arith.constant 1 : i32
     %next = arith.addi %ib, %c1 : i32
-    coir.continue %next : i32
+    coir.yield %next : i32
   }
   coir.return
 }

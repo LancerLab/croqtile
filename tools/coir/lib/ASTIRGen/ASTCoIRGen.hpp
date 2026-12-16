@@ -108,13 +108,17 @@ private:
   };
   llvm::SmallVector<IfMergeInfo> ifMergeStack;
 
-  struct WhileMergeInfo {
-    mlir::Operation* whileOp;
+  // Active loop nesting, innermost last. Break/continue target the innermost
+  // entry; while lowering also uses its payload to finish the loop op.
+  struct LoopInfo {
+    enum class Kind { CoirWhile, CoirForeach, ScfWhile };
+    Kind kind;
+    // Lowered loop op (coir.while, outermost coir.foreach, or scf.while).
+    mlir::Operation* loopOp = nullptr;
     llvm::SmallVector<std::string> iterNames;
     llvm::SmallVector<mlir::Type> iterTypes;
-    bool isCoirWhile = false;
   };
-  llvm::SmallVector<WhileMergeInfo> whileMergeStack;
+  llvm::SmallVector<LoopInfo> loopStack;
 
   llvm::SmallVector<mlir::Value> expr_stack;
   void PushExpr(mlir::Value v) { expr_stack.push_back(v); }

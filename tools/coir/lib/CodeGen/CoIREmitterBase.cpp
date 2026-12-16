@@ -579,11 +579,43 @@ void CoIREmitterBase::emitIfOp(mlir::scf::IfOp op) {
   }
 }
 
-void CoIREmitterBase::emitBreak(CoIRBreakOp /*op*/) {
+void CoIREmitterBase::emitLoopCarriedAssignments(mlir::ValueRange values) {
+  if (loopContextStack.empty())
+    llvm_unreachable("break/continue outside of a loop");
+  auto& vars = loopContextStack.back().carriedVars;
+  if (vars.size() != values.size())
+    llvm_unreachable("loop-carried value count mismatch on break/continue");
+  for (unsigned i = 0; i < values.size(); ++i) {
+    if (vars[i].empty())
+      llvm_unreachable("missing loop-carried variable for break/continue");
+    // Async token state is tracked separately by target emitters.
+    if (mlir::isa<coir::AsyncTokenType>(values[i].getType())) continue;
+    std::string val = getName(values[i]);
+    if (vars[i] != val) os() << getIndent() << vars[i] << " = " << val << ";\n";
+  }
+}
+
+void CoIREmitterBase::emitLoopCondReassign(mlir::Operation* op) { emitOp(op); }
+
+void CoIREmitterBase::emitLoopCondRecompute() {
+  if (loopContextStack.empty())
+    llvm_unreachable("loop backedge outside of a loop");
+  auto* condBlock = loopContextStack.back().condBlock;
+  if (!condBlock) return;
+  for (auto& cOp : condBlock->getOperations()) {
+    if (isa<CoIRWhileCondOp>(&cOp)) continue;
+    emitLoopCondReassign(&cOp);
+  }
+}
+
+void CoIREmitterBase::emitBreak(CoIRBreakOp op) {
+  emitLoopCarriedAssignments(op.getOperands());
   os() << getIndent() << "break;\n";
 }
 
-void CoIREmitterBase::emitContinue(CoIRContinueOp /*op*/) {
+void CoIREmitterBase::emitContinue(CoIRContinueOp op) {
+  emitLoopCarriedAssignments(op.getOperands());
+  emitLoopCondRecompute();
   os() << getIndent() << "continue;\n";
 }
 
@@ -687,29 +719,20 @@ void CoIREmitterBase::emitCoIRWhileOp(CoIRWhileOp op) {
   for (unsigned i = 0; i < condOp.getArgs().size(); ++i)
     valueNames[bodyBlock.getArgument(i)] = getName(condOp.getArgs()[i]);
 
+  LoopEmitContext ctx;
+  ctx.carriedVars = iterVarNames;
+  ctx.condBlock = &condBlock;
+  loopContextStack.push_back(std::move(ctx));
   for (auto& bodyOp : bodyBlock.getOperations()) {
-    if (auto breakOp = dyn_cast<CoIRBreakOp>(&bodyOp)) {
-      for (unsigned i = 0; i < breakOp.getOperands().size(); ++i) {
-        os() << getIndent() << iterVarNames[i] << " = "
-             << getName(breakOp.getOperand(i)) << ";\n";
-        valueNames[condBlock.getArgument(i)] = getName(breakOp.getOperand(i));
-      }
-      os() << getIndent() << "break;\n";
-    } else if (auto contOp = dyn_cast<CoIRContinueOp>(&bodyOp)) {
-      for (unsigned i = 0; i < contOp.getOperands().size(); ++i) {
-        os() << getIndent() << iterVarNames[i] << " = "
-             << getName(contOp.getOperand(i)) << ";\n";
-        valueNames[condBlock.getArgument(i)] = getName(contOp.getOperand(i));
-      }
-      for (auto& cOp : condBlock.getOperations()) {
-        if (isa<CoIRWhileCondOp>(&cOp)) continue;
-        emitOp(&cOp);
-      }
+    if (auto yieldOp = dyn_cast<YieldOp>(&bodyOp)) {
+      emitLoopCarriedAssignments(yieldOp.getOperands());
+      emitLoopCondRecompute();
       os() << getIndent() << "continue;\n";
     } else {
       emitOp(&bodyOp);
     }
   }
+  loopContextStack.pop_back();
 
   decIndent();
   os() << getIndent() << "}\n";
@@ -723,20 +746,28 @@ void CoIREmitterBase::emitCoIRWhileOp(CoIRWhileOp op) {
 void CoIREmitterBase::emitForeach(ForeachOp op) {
   auto& body = op.getBody();
   auto args = body.front().getArguments();
+  auto iterArgs = op.getIterArgs();
+  if (args.empty() || args.size() != iterArgs.size() + 1)
+    llvm_unreachable("foreach body arguments do not match iter_args");
   std::string iv = getName(args[0]);
   std::string ub = getName(op.getUpperBound());
 
-  auto iterArgs = op.getIterArgs();
+  llvm::SmallVector<std::string> carriedNames;
   for (unsigned i = 0; i < iterArgs.size(); ++i) {
     std::string iterName = getName(args[i + 1]);
+    carriedNames.push_back(iterName);
     os() << getIndent() << "auto " << iterName << " = " << getName(iterArgs[i])
          << ";\n";
   }
 
+  LoopEmitContext ctx;
+  ctx.carriedVars = std::move(carriedNames);
   os() << getIndent() << "for (int " << iv << " = 0; " << iv << " < " << ub
        << "; ++" << iv << ") {\n";
   incIndent();
+  loopContextStack.push_back(std::move(ctx));
   for (auto& bodyOp : body.front().getOperations()) emitOp(&bodyOp);
+  loopContextStack.pop_back();
   decIndent();
   os() << getIndent() << "}\n";
 
@@ -749,6 +780,8 @@ void CoIREmitterBase::emitYield(YieldOp op) {
   if (auto foreachOp = dyn_cast<ForeachOp>(parentOp)) {
     auto args = foreachOp.getBody().front().getArguments();
     unsigned n = op.getOperands().size();
+    if (n + 1 > args.size())
+      llvm_unreachable("foreach yield has more operands than iter_args");
 
     llvm::SmallVector<std::string> iterArgNames;
     llvm::SmallVector<std::string> yieldValNames;

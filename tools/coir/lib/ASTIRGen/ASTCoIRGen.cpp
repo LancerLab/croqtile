@@ -1017,6 +1017,10 @@ bool ASTCoIRGen::AfterVisitImpl(AST::Node& n) {
       pendingYields.clear();
     }
     foreachNestDepth = 0;
+    if (loopStack.empty() ||
+        loopStack.back().kind != LoopInfo::Kind::CoirForeach)
+      choreo_unreachable("foreach finalization without matching loop entry");
+    loopStack.pop_back();
     PopScope();
     for (auto& [name, val] : resultMappings) UpdateValue(name, val);
   } else if (isa<AST::IfElseBlock>(&n) && !ifMergeStack.empty()) {
@@ -1048,16 +1052,19 @@ bool ASTCoIRGen::AfterVisitImpl(AST::Node& n) {
 
     for (unsigned i = 0; i < info.modifiedNames.size(); ++i)
       UpdateValue(info.modifiedNames[i], ifOp.getResult(i));
-  } else if (isa<AST::WhileBlock>(&n) && !whileMergeStack.empty()) {
-    auto info = whileMergeStack.pop_back_val();
+  } else if (isa<AST::WhileBlock>(&n)) {
+    if (loopStack.empty() ||
+        loopStack.back().kind == LoopInfo::Kind::CoirForeach)
+      choreo_unreachable("while finalization without matching loop entry");
+    auto info = loopStack.pop_back_val();
 
-    if (info.isCoirWhile) {
-      auto coirWhile = mlir::cast<coir::CoIRWhileOp>(info.whileOp);
+    if (info.kind == LoopInfo::Kind::CoirWhile) {
+      auto coirWhile = mlir::cast<coir::CoIRWhileOp>(info.loopOp);
       auto& bodyBlock = coirWhile.getBodyRegion().front();
       builder.setInsertionPointToEnd(&bodyBlock);
 
       // Unmap mappings declared in the body before its terminator so the
-      // coir.buffer.unmap still dominates the closing continue/break.
+      // coir.buffer.unmap still dominates the closing yield/break.
       mlir::Operation* terminator = nullptr;
       if (!bodyBlock.empty() &&
           bodyBlock.back().hasTrait<mlir::OpTrait::IsTerminator>())
@@ -1065,29 +1072,33 @@ bool ASTCoIRGen::AfterVisitImpl(AST::Node& n) {
       if (terminator) builder.setInsertionPoint(terminator);
       emitPendingBufferUnmaps();
 
-      // If body doesn't end with a terminator, add coir.continue
+      // If body doesn't end with a terminator, add the backedge yield.
       if (!terminator) {
         llvm::SmallVector<mlir::Value> yieldVals;
         for (auto& name : info.iterNames) {
           auto val = LookupValue(name);
-          if (val) yieldVals.push_back(val);
+          if (!val)
+            choreo_unreachable("loop-carried value not found for while yield");
+          yieldVals.push_back(val);
         }
-        builder.create<coir::CoIRContinueOp>(builder.getUnknownLoc(),
-                                             yieldVals);
+        builder.create<coir::YieldOp>(builder.getUnknownLoc(), yieldVals);
       }
 
       PopScope();
       builder.setInsertionPointAfter(coirWhile);
       for (unsigned i = 0; i < info.iterNames.size(); ++i)
         UpdateValue(info.iterNames[i], coirWhile.getResult(i));
-    } else {
-      auto scfWhile = mlir::cast<mlir::scf::WhileOp>(info.whileOp);
+    } else if (info.kind == LoopInfo::Kind::ScfWhile) {
+      auto scfWhile = mlir::cast<mlir::scf::WhileOp>(info.loopOp);
       auto& afterBlock = scfWhile.getAfter().front();
       builder.setInsertionPointToEnd(&afterBlock);
 
       llvm::SmallVector<mlir::Value> yieldVals;
       for (auto& name : info.iterNames) {
         auto val = LookupValue(name);
+        if (!val)
+          choreo_unreachable(
+              "loop-carried value not found for scf.while yield");
         yieldVals.push_back(val);
       }
 
@@ -1102,6 +1113,8 @@ bool ASTCoIRGen::AfterVisitImpl(AST::Node& n) {
       builder.setInsertionPointAfter(scfWhile);
       for (unsigned i = 0; i < info.iterNames.size(); ++i)
         UpdateValue(info.iterNames[i], scfWhile.getResult(i));
+    } else {
+      choreo_unreachable("unexpected loop kind in while finalization");
     }
   } else if (isa<AST::WithBlock>(&n)) {
     emitPendingBufferUnmaps();
@@ -1775,6 +1788,9 @@ void collectRotateIterArgs(AST::Node* node,
 bool hasEarlyExit(AST::Node* node) {
   if (!node) return false;
   if (isa<AST::Break>(node) || isa<AST::Continue>(node)) return true;
+  // A break/continue inside a nested loop belongs to that loop, not to the
+  // while under analysis.
+  if (isa<AST::ForeachBlock>(node) || isa<AST::WhileBlock>(node)) return false;
   if (auto* mn = dyn_cast<AST::MultiNodes>(node)) {
     for (auto& child : mn->values)
       if (child && hasEarlyExit(child.get())) return true;
@@ -2054,6 +2070,7 @@ bool ASTCoIRGen::Visit(AST::ForeachBlock& fb) {
 
   // Emit nested ForeachOps: outermost carries iter_args, inner ones are plain.
   unsigned numRanges = rangeBounds.size();
+  coir::ForeachOp outerForeachOp;
   for (unsigned ri = 0; ri < numRanges; ++ri) {
     auto* lr = rangeBounds[ri].first;
     int64_t bound = rangeBounds[ri].second;
@@ -2077,6 +2094,7 @@ bool ASTCoIRGen::Visit(AST::ForeachBlock& fb) {
     if (ri == 0) {
       foreachOp =
           builder.create<coir::ForeachOp>(loc, iterTypes, ubValue, iterArgs);
+      outerForeachOp = foreachOp;
     } else {
       foreachOp = builder.create<coir::ForeachOp>(loc, mlir::TypeRange{},
                                                   ubValue, mlir::ValueRange{});
@@ -2218,6 +2236,13 @@ bool ASTCoIRGen::Visit(AST::ForeachBlock& fb) {
     }
   }
 
+  if (!outerForeachOp)
+    choreo_unreachable("foreach lowering did not create a loop op");
+  LoopInfo loop;
+  loop.kind = LoopInfo::Kind::CoirForeach;
+  loop.loopOp = outerForeachOp.getOperation();
+  loop.iterNames = std::move(iterNames);
+  loopStack.push_back(std::move(loop));
   foreachNestDepth = numRanges;
   return true;
 }
@@ -5317,7 +5342,7 @@ bool ASTCoIRGen::Visit(AST::Call& call) {
 bool ASTCoIRGen::Visit(AST::WhileBlock& wb) {
   auto loc = Loc(wb);
   auto pred = wb.GetPred();
-  if (!pred) return true;
+  if (!pred) choreo_unreachable("while loop without predicate");
 
   if (hasEarlyExit(wb.stmts.get())) {
     llvm::SmallVector<std::string> modNames;
@@ -5391,12 +5416,12 @@ bool ASTCoIRGen::Visit(AST::WhileBlock& wb) {
 
     builder.setInsertionPointToEnd(bodyBlock);
 
-    WhileMergeInfo info;
-    info.whileOp = coirWhile;
-    info.iterNames = std::move(validNames);
-    info.iterTypes = std::move(iterTypes);
-    info.isCoirWhile = true;
-    whileMergeStack.push_back(std::move(info));
+    LoopInfo loop;
+    loop.kind = LoopInfo::Kind::CoirWhile;
+    loop.loopOp = coirWhile;
+    loop.iterNames = std::move(validNames);
+    loop.iterTypes = std::move(iterTypes);
+    loopStack.push_back(std::move(loop));
 
     return true;
   }
@@ -5477,41 +5502,53 @@ bool ASTCoIRGen::Visit(AST::WhileBlock& wb) {
 
   builder.setInsertionPointToEnd(afterBlock);
 
-  WhileMergeInfo info;
-  info.whileOp = whileOp;
-  info.iterNames = std::move(validNames);
-  info.iterTypes = std::move(iterTypes);
-  info.isCoirWhile = false;
-  whileMergeStack.push_back(std::move(info));
+  LoopInfo loop;
+  loop.kind = LoopInfo::Kind::ScfWhile;
+  loop.loopOp = whileOp;
+  loop.iterNames = std::move(validNames);
+  loop.iterTypes = std::move(iterTypes);
+  loopStack.push_back(std::move(loop));
 
   return true;
 }
 
 bool ASTCoIRGen::Visit(AST::Break& br) {
-  if (whileMergeStack.empty() || !whileMergeStack.back().isCoirWhile)
-    return true;
+  if (loopStack.empty()) choreo_unreachable("break outside of a loop");
+  auto& info = loopStack.back();
+  switch (info.kind) {
+  case LoopInfo::Kind::CoirWhile:
+  case LoopInfo::Kind::CoirForeach: break;
+  case LoopInfo::Kind::ScfWhile:
+    choreo_unreachable("break inside a structured scf.while loop");
+  }
 
   auto loc = Loc(br);
-  auto& info = whileMergeStack.back();
   llvm::SmallVector<mlir::Value> vals;
   for (auto& name : info.iterNames) {
     auto val = LookupValue(name);
-    if (val) vals.push_back(val);
+    if (!val) choreo_unreachable("loop-carried value not found for break");
+    vals.push_back(val);
   }
   builder.create<coir::CoIRBreakOp>(loc, vals);
   return true;
 }
 
 bool ASTCoIRGen::Visit(AST::Continue& cont) {
-  if (whileMergeStack.empty() || !whileMergeStack.back().isCoirWhile)
-    return true;
+  if (loopStack.empty()) choreo_unreachable("continue outside of a loop");
+  auto& info = loopStack.back();
+  switch (info.kind) {
+  case LoopInfo::Kind::CoirWhile:
+  case LoopInfo::Kind::CoirForeach: break;
+  case LoopInfo::Kind::ScfWhile:
+    choreo_unreachable("continue inside a structured scf.while loop");
+  }
 
   auto loc = Loc(cont);
-  auto& info = whileMergeStack.back();
   llvm::SmallVector<mlir::Value> vals;
   for (auto& name : info.iterNames) {
     auto val = LookupValue(name);
-    if (val) vals.push_back(val);
+    if (!val) choreo_unreachable("loop-carried value not found for continue");
+    vals.push_back(val);
   }
   builder.create<coir::CoIRContinueOp>(loc, vals);
   return true;

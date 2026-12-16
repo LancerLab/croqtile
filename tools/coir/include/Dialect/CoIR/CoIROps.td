@@ -227,7 +227,7 @@ def ForeachOp : CoIR_Op<"foreach",
 }
 
 def YieldOp : CoIR_Op<"yield", [Terminator]> {
-  let summary = "Yield values from a foreach or parallel region";
+  let summary = "Yield values from a foreach, coir.while, or parallel region";
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = "attr-dict ($operands^ `:` type($operands))?";
 }
@@ -633,8 +633,9 @@ def ElementCopyOp : CoIR_Op<"element.copy", []> {
 //
 // The condition region is terminated by coir.while.cond which tests the
 // loop predicate and forwards values to the body.
-// The body region uses coir.continue to yield next-iteration values and
-// coir.break for early exit.
+// The body region is terminated by coir.yield carrying the next-iteration
+// values; coir.continue and coir.break model early exit inside nested
+// regions such as scf.if.
 //===----------------------------------------------------------------------===//
 
 def CoIRWhileOp : CoIR_Op<"while", [RecursiveMemoryEffects]> {
@@ -643,7 +644,8 @@ def CoIRWhileOp : CoIR_Op<"while", [RecursiveMemoryEffects]> {
     A while loop with two regions: condition and body.
     Supports iter_args for SSA loop-carried values.
     The condition region is terminated by coir.while.cond.
-    The body region uses coir.continue and coir.break for control flow.
+    The body region is terminated by coir.yield with the next iteration's
+    values, and uses coir.continue/coir.break for early control flow.
   }];
   let arguments = (ins Variadic<AnyType>:$inits);
   let results = (outs Variadic<AnyType>:$results);
@@ -668,22 +670,22 @@ def CoIRWhileCondOp : CoIR_Op<"while.cond", [Terminator,
 }
 
 def CoIRBreakOp : CoIR_Op<"break", []> {
-  let summary = "Break out of a coir.while loop";
+  let summary = "Break out of an enclosing coir loop";
   let description = [{
-    Exits the enclosing coir.while loop. Operands are the final values
-    of the loop-carried variables. May appear inside scf.if to model
-    conditional break.
+    Exits the enclosing coir.while or coir.foreach loop. Operands are the
+    final values of the loop-carried variables. May appear inside scf.if to
+    model conditional break.
   }];
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = "attr-dict ($operands^ `:` type($operands))?";
 }
 
-def CoIRContinueOp : CoIR_Op<"continue", [Terminator]> {
-  let summary = "Continue to next iteration of a coir.while loop";
+def CoIRContinueOp : CoIR_Op<"continue", []> {
+  let summary = "Continue to the next iteration of an enclosing coir loop";
   let description = [{
-    Jumps to the next iteration of the enclosing coir.while loop.
-    Operands become the next iteration's iter_args.
-    Must be the terminator of the coir.while body region.
+    Jumps to the next iteration of the enclosing coir.while or coir.foreach
+    loop. Operands become the next iteration's iter_args. May appear inside
+    scf.if to model conditional continue.
   }];
   let arguments = (ins Variadic<AnyType>:$operands);
   let assemblyFormat = "attr-dict ($operands^ `:` type($operands))?";

@@ -657,6 +657,14 @@ LogicalResult CoIRWhileOp::verify() {
            << bodyBlock.getNumArguments() << ") must match init count ("
            << numInits << ")";
 
+  if (bodyBlock.empty() || !isa<YieldOp>(bodyBlock.back()))
+    return emitOpError("body region must be terminated by coir.yield");
+  auto yield = cast<YieldOp>(bodyBlock.back());
+  if (yield.getNumOperands() != numInits)
+    return emitOpError("body yield operand count (")
+           << yield.getNumOperands() << ") must match init count (" << numInits
+           << ")";
+
   return success();
 }
 
