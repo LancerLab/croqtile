@@ -57,6 +57,6 @@ __co__ void matmul(global f16 [M, K] lhs, global f16 [N, K] rhs, global f16 [M, 
 }
 
 // CHECK: BUFFER ::matmul::paraby_0::output_s_0
-// CHECK: 	range: [38, 43]
+// CHECK: 	range: [40, 45]
 // CHECK: BUFFER ::matmul::paraby_0::output_s_1
-// CHECK: 	range: [39, 45]
+// CHECK: 	range: [41, 47]

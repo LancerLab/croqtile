@@ -1,0 +1,59 @@
+// RUN: choreo -t cute -arch=sm_86 -es %s -o - | FileCheck %s
+
+// Both a host variable initialized from the query and the query inlined in a
+// parallel-by bound are supported. The inline call is hoisted to a temporary
+// declaration before the parallel-by, and the parallel-by level is inferred
+// from the query level.
+__co__ void bound_var(s32 [32] out) {
+  int n = __max_parallel_by<thread>();
+  parallel p by n {
+    out.at(p) = p;
+  }
+}
+
+__co__ void bound_inline(s32 [32] out) {
+  parallel p by __max_parallel_by<thread>() {
+    out.at(p) = p;
+  }
+}
+
+// A block-level query infers a block-level parallel-by, with no `: block`
+// annotation needed.
+__co__ void bound_inline_block(s32 [64] out) {
+  parallel p by __max_parallel_by<block>() {
+    out.at(p) = p;
+  }
+}
+
+// A non-leaf bound expression is hoisted as a whole into a temporary
+// declaration, independent of whether it contains a runtime call.
+__co__ void bound_inline_expr(s32 [64] out) {
+  parallel p by __max_parallel_by<thread>() + 1 {
+    out.at(p) = p;
+  }
+}
+
+__co__ void bound_inline_param(s32 [64] out, int n) {
+  parallel p by n + 1 {
+    out.at(p) = p;
+  }
+}
+
+// CHECK-LABEL: void bound_var(
+// CHECK: int n = croq::max_thread_parallel_by();
+// CHECK: dim3 __bound_var_bdims0(n, 1, 1);
+// CHECK-LABEL: void bound_inline(
+// CHECK: auto anon_{{[0-9]+}} = croq::max_thread_parallel_by();
+// CHECK: dim3 __bound_inline_bdims0(anon_{{[0-9]+}}, 1, 1);
+// CHECK-LABEL: __choreo_device_bound_inline_block(
+// CHECK: blockIdx.x
+// CHECK-LABEL: void bound_inline_block(
+// CHECK: auto anon_{{[0-9]+}} = croq::max_block_parallel_by();
+// CHECK: dim3 __bound_inline_block_gdims0(anon_{{[0-9]+}}, 1, 1);
+// CHECK: dim3 __bound_inline_block_bdims0(1, 1, 1);
+// CHECK-LABEL: void bound_inline_expr(
+// CHECK: auto anon_{{[0-9]+}} = croq::max_thread_parallel_by() + 1;
+// CHECK: dim3 __bound_inline_expr_bdims0(anon_{{[0-9]+}}, 1, 1);
+// CHECK-LABEL: void bound_inline_param(
+// CHECK: auto anon_{{[0-9]+}} = (n + 1);
+// CHECK: dim3 __bound_inline_param_bdims0((n + 1), 1, 1);

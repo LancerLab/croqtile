@@ -3195,20 +3195,6 @@ bool EarlySemantics::Visit(AST::Yield& n) {
   return true;
 }
 
-// Returns the level encoded in a `max_<level>_parallel_by` query call, or
-// ParallelLevel::NONE if the name is not such a query. Both the unqualified
-// parser name and the runtime-qualified name are accepted.
-static ParallelLevel MaxParallelByQueryLevel(const std::string& name) {
-  for (auto lvl :
-       {ParallelLevel::BLOCK, ParallelLevel::THREAD, ParallelLevel::GROUP,
-        ParallelLevel::GROUPx4, ParallelLevel::CLUSTER, ParallelLevel::DEVICE,
-        ParallelLevel::TERM}) {
-    const std::string fn = MaxParallelByFunc(lvl);
-    if (name == fn || name == "croq::" + fn) return lvl;
-  }
-  return ParallelLevel::NONE;
-}
-
 bool EarlySemantics::Visit(AST::Call& n) {
   TraceEachVisit(n);
 
@@ -3475,7 +3461,7 @@ bool EarlySemantics::Visit(AST::Call& n) {
                               std::to_string(max_a) + " arguments, but got " +
                               std::to_string(argc) + ".");
       }
-    } else if (auto lvl = MaxParallelByQueryLevel(func_name);
+    } else if (auto lvl = GetMaxParallelByQueryLevel(func_name);
                lvl != ParallelLevel::NONE) {
       // `croq` aliases the runtime `choreo` namespace; qualify the name here
       // rather than baking the namespace into the parsed built-in.

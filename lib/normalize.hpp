@@ -453,6 +453,44 @@ private:
         std::make_tuple(index, n, name));
   }
 
+  // Hoist an expression value into a statement-local scalar declaration.
+  ptr<AST::Expr> HoistExpr(const location& loc, const ptr<AST::Node>& value) {
+    auto ty = NodeType(*value);
+    int index =
+        GetValidNodeIndex() + mnodes_insertions[multi_nodes.top()].size();
+    auto name = SymbolTable::GetAnonName();
+    auto assign = AST::Make<AST::Assignment>(loc, name, value);
+    assign->SetType(ty);
+    assign->da->SetType(ty->Clone());
+    assign->SetDecl();
+    InsertNode(index, assign, name);
+
+    auto id = AST::Make<AST::Identifier>(loc, name);
+    id->SetType(ty->Clone());
+    auto ref = AST::Make<AST::Expr>(loc, id);
+    ref->SetType(ty->Clone());
+    return ref;
+  }
+
+  // Hoist a bound expression into a statement-local scalar declaration. A
+  // symbol bound and the base of a `GetIth` bound are kept in place. Literals
+  // are only hoisted when `hoist_literals` is true.
+  ptr<AST::Expr> HoistBoundExpr(const ptr<AST::Expr>& bound_expr,
+                                bool hoist_literals = true) {
+    if (!bound_expr) return bound_expr;
+    if (bound_expr->GetSymbol()) return bound_expr;
+    if (!hoist_literals && bound_expr->GetInt()) return bound_expr;
+    if (bound_expr->op == Op::GetIth) {
+      if (auto lexpr = dyn_cast<AST::Expr>(bound_expr->GetL());
+          lexpr && !lexpr->GetSymbol()) {
+        if (hoist_literals || !lexpr->GetInt())
+          bound_expr->SetL(HoistExpr(lexpr->LOC(), lexpr));
+      }
+      return bound_expr;
+    }
+    return HoistExpr(bound_expr->LOC(), bound_expr);
+  }
+
   std::string GetInternalValueString() { return "$" + std::to_string(count++); }
 
   ptr<AST::CastExpr> GenCastExprNode(BaseType to, BaseType from,
@@ -566,7 +604,7 @@ public:
     } else if (isa<AST::DMA>(&n) || isa<AST::NamedVariableDecl>(&n) ||
                isa<AST::Assignment>(&n) || isa<AST::Return>(&n) ||
                isa<AST::ForeachBlock>(&n) || isa<AST::ChunkAt>(&n) ||
-               isa<AST::MMA>(&n)) {
+               isa<AST::ParallelBy>(&n) || isa<AST::MMA>(&n)) {
       auto idx = multi_nodes.top()->GetIndex(&n);
       if (idx != -1) SetNodeIndex(idx);
     }
@@ -1200,49 +1238,8 @@ public:
         if (bound == nullptr) continue;
 
         auto bound_expr = cast<AST::Expr>(bound);
-        if (bound_expr->GetSymbol()) {
-          repls.emplace_back(i, bound_expr);
-          continue;
-        } else if (bound_expr->op == Op::GetIth) {
-          if (auto lexpr = dyn_cast<AST::Expr>(bound_expr->GetL())) {
-            if (!lexpr->GetSymbol()) {
-              int index = GetValidNodeIndex() +
-                          mnodes_insertions[multi_nodes.top()].size();
-              auto nname = SymbolTable::GetAnonName();
-              auto assign = AST::Make<AST::Assignment>(
-                  bound_expr->GetL()->LOC(), nname, bound_expr->GetL());
-              auto lty = bound_expr->GetL()->GetType();
-              assign->SetType(lty);
-              assign->da->SetType(lty);
-              assign->SetDecl();
-              InsertNode(index, assign, nname);
-              VST_DEBUG(dbgs() << "range - getith: replace "
-                               << PSTR(bound_expr->GetL()) << "\n with "
-                               << nname << ".\n");
-              auto id_expr = AST::MakeIdExpr(v->LOC(), nname);
-              id_expr->SetType(lty);
-              bound_expr->SetL(id_expr);
-              VST_DEBUG(dbgs() << PSTR(bound_expr->GetL()) << ".\n");
-            }
-          }
-          continue;
-        }
-
-        int index =
-            GetValidNodeIndex() + mnodes_insertions[multi_nodes.top()].size();
-        auto nname = SymbolTable::GetAnonName();
-        auto assign = AST::Make<AST::Assignment>(v->LOC(), nname, bound_expr);
-        auto bty = bound_expr->GetType();
-        assign->SetType(bty);
-        assign->da->SetType(bty);
-        assign->SetDecl();
-        InsertNode(index, assign, nname);
-        auto id_expr = AST::MakeIdExpr(v->LOC(), nname);
-        id_expr->SetType(bty);
-        repls.emplace_back(i, id_expr);
-        VST_DEBUG(dbgs() << "range - " << bound_expr->op << ": "
-                         << "replace " << PSTR(bound_expr->GetL()) << "\n with "
-                         << nname << ".\n");
+        auto nb = HoistBoundExpr(bound_expr);
+        if (nb.get() != bound_expr.get()) repls.emplace_back(i, nb);
       }
 
       for (auto& repl : repls) {
@@ -1257,14 +1254,28 @@ public:
       }
     };
 
-    handle_bounds(
-        [](auto lr) -> auto& { return lr->lb_mutator; },
-        [](auto lr, auto val) { lr->lb_mutator = val; });
+    handle_bounds([](auto lr) -> auto& { return lr->lb_mutator; },
+                  [](auto lr, auto val) { lr->lb_mutator = val; });
 
-    handle_bounds(
-        [](auto lr) -> auto& { return lr->ub_mutator; },
-        [](auto lr, auto val) { lr->ub_mutator = val; });
+    handle_bounds([](auto lr) -> auto& { return lr->ub_mutator; },
+                  [](auto lr, auto val) { lr->ub_mutator = val; });
 
+    return true;
+  }
+
+  bool Visit(AST::ParallelBy& n) override {
+    TraceEachVisit(n);
+    if (n.HasSubPVs()) {
+      if (auto bes = n.BoundExprs()) {
+        for (auto& v : bes->values) {
+          auto e = cast<AST::Expr>(v);
+          auto ne = HoistBoundExpr(e, /*hoist_literals=*/false);
+          if (ne.get() != e.get()) v = ne;
+        }
+      }
+    } else if (auto be = n.BoundExpr()) {
+      n.SetBoundExpr(HoistBoundExpr(be, /*hoist_literals=*/false));
+    }
     return true;
   }
 };
@@ -1332,9 +1343,48 @@ private:
     return false;
   }
 
+  // Query level for variables declared directly from a max-parallel-by call,
+  // keyed by scoped symbol name.
+  std::map<std::string, ParallelLevel> var_query_levels;
+  // Query level of each parallel-by bound, consumed when inferring its level.
+  std::map<AST::ParallelBy*, ParallelLevel> query_levels;
+
+  ParallelLevel QueryLevelOf(const ptr<AST::Node>& node) const {
+    if (!node) return ParallelLevel::NONE;
+    if (auto call = dyn_cast<AST::Call>(node))
+      return GetMaxParallelByQueryLevel(call->function->name);
+    auto e = dyn_cast<AST::Expr>(node);
+    if (!e || !e->IsReference()) return ParallelLevel::NONE;
+    if (auto call = dyn_cast<AST::Call>(e->GetReference()))
+      return GetMaxParallelByQueryLevel(call->function->name);
+    if (auto id = dyn_cast<AST::Identifier>(e->GetReference())) {
+      auto scoped = SSTab().NameInScopeOrNull(id->name);
+      if (!scoped) return ParallelLevel::NONE;
+      auto found = var_query_levels.find(*scoped);
+      if (found != var_query_levels.end()) return found->second;
+    }
+    return ParallelLevel::NONE;
+  }
+
+  ParallelLevel QueryLevelOfBound(AST::ParallelBy* pb) const {
+    if (!pb->HasSubPVs()) {
+      if (auto be = pb->BoundExpr()) return QueryLevelOf(be);
+      return ParallelLevel::NONE;
+    }
+    ParallelLevel lvl = ParallelLevel::NONE;
+    if (auto bes = pb->BoundExprs()) {
+      for (auto& v : bes->values) {
+        auto l = QueryLevelOf(v);
+        if (l == ParallelLevel::NONE) continue;
+        if (lvl != ParallelLevel::NONE && lvl != l) return ParallelLevel::NONE;
+        lvl = l;
+      }
+    }
+    return lvl;
+  }
+
 public:
-  // it does not require a symbol table
-  ParaByFiller() : NormBase("pbfill") {}
+  ParaByFiller() : NormBase("pbfill") { auto_declare_symbols = true; }
 
   AST::ParallelBy& InsertInnerLevel(AST::ParallelBy& pb, ParallelLevel pl,
                                     size_t ub) {
@@ -1463,6 +1513,8 @@ public:
     active_device_target.reset();
     device_target_depth = 0;
     must_abend = false;
+    query_levels.clear();
+    var_query_levels.clear();
   }
 
   void FillPB(AST::ParallelBy* pb, FillType ty, ParallelLevel pl, int v = 1) {
@@ -1472,9 +1524,29 @@ public:
   }
 
   bool BeforeVisitImpl(AST::Node& n) override {
+    if (auto decl = dyn_cast<AST::NamedVariableDecl>(&n)) {
+      if (auto lvl = QueryLevelOf(decl->init_expr); lvl != ParallelLevel::NONE)
+        var_query_levels[SSTab().ScopedName(decl->name_str)] = lvl;
+    } else if (auto asgn = dyn_cast<AST::Assignment>(&n)) {
+      if (!asgn->AssignToDataElement()) {
+        if (asgn->IsDecl()) {
+          auto name = asgn->GetName();
+          if (auto lvl = QueryLevelOf(asgn->value);
+              lvl != ParallelLevel::NONE) {
+            SSTab().DeclareSymbolName(name);
+            var_query_levels[SSTab().ScopedName(name)] = lvl;
+          }
+        } else if (auto scoped = SSTab().NameInScopeOrNull(asgn->GetName())) {
+          var_query_levels.erase(*scoped);
+        }
+      }
+    }
     if (isa<AST::ChoreoFunction>(&n)) {
       Reset();
     } else if (auto pb = dyn_cast<AST::ParallelBy>(&n)) {
+      // Record query-derived bounds before normal PB analysis.
+      if (auto lvl = QueryLevelOfBound(pb); lvl != ParallelLevel::NONE)
+        query_levels[pb] = lvl;
       if (pb->GetLevel() == ParallelLevel::DEVICE)
         FCtx(fname).SetHasDeviceParallel(true);
       if (pb->HasDeviceTarget() && !active_device_target) {
@@ -1543,6 +1615,21 @@ public:
     if (!isa<AST::ParallelBy>(&n)) return true;
     pb_stack.pop_back();
     auto pb = cast<AST::ParallelBy>(&n);
+
+    // A bound derived from `__max_parallel_by<level>()` ties the parallel-by
+    // to that level. Reject an explicit mismatch; otherwise infer the level.
+    if (auto it = query_levels.find(pb); it != query_levels.end()) {
+      auto lvl = it->second;
+      query_levels.erase(it);
+      if (ExplicitLevel(pb) && pb->GetLevel() != lvl) {
+        Error1(pb->LOC(), "parallel-by level '" + STR(pb->GetLevel()) +
+                              "' does not match '__max_parallel_by<" +
+                              STR(lvl) + ">()'.");
+        must_abend = true;
+      } else if (!ExplicitLevel(pb)) {
+        pb->SetLevel(lvl);
+      }
+    }
 
     if (ExplicitLevel(pb) && pb->GetLevel() != ParallelLevel::DEVICE &&
         !DeviceTargetHasLevel(pb->GetLevel())) {

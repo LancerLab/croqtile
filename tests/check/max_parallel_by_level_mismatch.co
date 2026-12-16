@@ -1,0 +1,18 @@
+// RUN: not choreo -t cute -arch=sm_86 -es %s 2>&1 | FileCheck %s
+
+// The parallel-by level must match the level queried by __max_parallel_by.
+__co__ void bad_inline(s32 [64] out) {
+  parallel p by __max_parallel_by<thread>(): block {
+    out.at(p) = p;
+  }
+}
+
+__co__ void bad_var(s32 [64] out) {
+  int n = __max_parallel_by<block>();
+  parallel p by n: thread {
+    out.at(p) = p;
+  }
+}
+
+// CHECK: error: parallel-by level 'block' does not match '__max_parallel_by<thread>()'.
+// CHECK: error: parallel-by level 'thread' does not match '__max_parallel_by<block>()'.

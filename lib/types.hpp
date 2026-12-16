@@ -529,6 +529,20 @@ inline static const std::string STR(DMAKind kind) {
   return __internal__::GetStringFrom(kind);
 }
 
+// Reverse mapping from a `max_<level>_parallel_by` runtime function name (with
+// or without the `croq::` namespace qualifier) to its parallel level.
+inline static ParallelLevel
+GetMaxParallelByQueryLevel(const std::string& name) {
+  for (auto lvl :
+       {ParallelLevel::BLOCK, ParallelLevel::THREAD, ParallelLevel::GROUP,
+        ParallelLevel::GROUPx4, ParallelLevel::CLUSTER, ParallelLevel::DEVICE,
+        ParallelLevel::TERM}) {
+    const std::string fn = MaxParallelByFunc(lvl);
+    if (name == fn || name == "croq::" + fn) return lvl;
+  }
+  return ParallelLevel::NONE;
+}
+
 /// The agent whose memory accesses a fence orders. THREADS is the executing
 /// threads (the generic proxy); DMA and TMA are data-movement engines (a
 /// cooperative or async copy vs. the tensor bulk engine); MMA is the
