@@ -249,7 +249,10 @@ removed_stage "stage"[ \t]*<[ \t]*[0-9]+[ \t]*>[ \t]*\(
   {cstr}      {}
   R\"\(       {}
   R\"{id}\(   {}
-  .           {}
+  {blank}+    {}
+  (inline|static|extern|constexpr|const) {}
+  __attribute__[ \t]*\(\(([^()]|\(([^()]|\([^()]*\))*\))*\)\) {}
+  .           { device_template_buffer = ""; }
   \n+         {}
 } // state <KERNEL>
 

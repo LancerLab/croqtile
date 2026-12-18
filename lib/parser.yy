@@ -1685,6 +1685,13 @@ assignment
         $3->SetExpr();
         $$ = AST::Make<AST::Assignment>(@1, $1, $3);
       }
+    | subscript_like_expr ASSIGN s_expr {
+        $$ = AST::Make<AST::Assignment>(@1, $1, $3);
+      }
+    | subscript_like_expr ASSIGN call_stmt {
+        $3->SetExpr();
+        $$ = AST::Make<AST::Assignment>(@1, $1, $3);
+      }
     | data_element arith_operation ASSIGN s_expr {
         std::string dname = $1->GetDataName();
         if (SuffixedWith(dname, ".data")) dname = dname.substr(0, dname.size() - 5);

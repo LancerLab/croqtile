@@ -1548,6 +1548,7 @@ public:
 
 struct Assignment : public Node, public TypeIDProvider<Assignment> {
   ptr<DataAccess> da = nullptr;
+  ptr<Expr> lhs_expr = nullptr;
   ptr<Node> value = nullptr;
 
 public:
@@ -1559,11 +1560,17 @@ public:
                       const ptr<Node>& v)
       : Node(l), da(n), value(v) {}
 
+  explicit Assignment(const location& l, const ptr<Expr>& lhs,
+                      const ptr<Node>& v)
+      : Node(l), lhs_expr(lhs), value(v) {}
+
   void SetDecl(bool d = true) { da->SetDecl(d); }
-  bool IsDecl() const { return da->IsDecl(); }
+  bool IsDecl() const { return da ? da->IsDecl() : false; }
+  bool IsExprLHS() const { return lhs_expr != nullptr; }
 
   ptr<Node> CloneImpl() const override {
-    auto c = Make<Assignment>(LOC(), CloneP(da), CloneP(value));
+    auto c = lhs_expr ? Make<Assignment>(LOC(), CloneP(lhs_expr), CloneP(value))
+                      : Make<Assignment>(LOC(), CloneP(da), CloneP(value));
     return c;
   }
 
@@ -1573,23 +1580,28 @@ public:
     if (with_type) os << (IsDecl() ? "(decl)" : "");
     // if (HasNote("update")) os << "(u)";
     os << ": ";
-    da->Print(os, "", with_type);
+    if (lhs_expr)
+      lhs_expr->Print(os, "", with_type);
+    else
+      da->Print(os, "", with_type);
     os << " = ";
     value->Print(os, "", with_type);
   }
 
   const std::string& GetName() const {
+    if (!da) choreo_unreachable("expression assignment has no data name.");
     if (da->AccessElement())
       choreo_unreachable("element access can not be named.");
     return da->GetDataName();
   }
 
   const std::string& GetDataArrayName() const {
+    if (!da) choreo_unreachable("expression assignment has no data name.");
     if (!da->AccessElement()) choreo_unreachable("not a data array access.");
     return da->GetDataName();
   }
 
-  bool AssignToDataElement() { return da->AccessElement(); }
+  bool AssignToDataElement() { return da && da->AccessElement(); }
 
   void accept(Visitor&) override;
 
@@ -4635,7 +4647,7 @@ struct DeviceFunctionDecl final : public Node,
     DeviceTemplateParam(const std::string& name = "", Kind k = UNKNOWN,
                         const std::string& type = "",
                         const std::string& def = "")
-        : kind(k), param_name(name), type_name(type), default_value(def){};
+        : kind(k), param_name(name), type_name(type), default_value(def) {};
   };
   std::vector<DeviceTemplateParam> template_params;
   bool IsTemplated() const { return !template_params.empty(); }

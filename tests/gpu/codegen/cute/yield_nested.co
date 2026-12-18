@@ -17,7 +17,7 @@ __co__ void foo(int x) {
 // yield exits the entire __global__ device function;
 // code after yield in the kernel is skipped, but host code runs normally
 // CHECK: __global__ void __choreo_device_foo(int x)
-// CHECK: if ((x == 0)) {
+// CHECK: if (x == 0) {
 // CHECK-NEXT: return;
 // CHECK-NEXT: }
 // CHECK: printf("here\n");

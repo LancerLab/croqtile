@@ -997,6 +997,9 @@ public:
           if (pv_bty != BaseType::U32)
             if (auto r = AST::Ref(v); r && !AST::IsLiteral(*r)) {
               auto casted = GenCastExprNode(BaseType::U32, pv_bty, v);
+              // The pad extent array is a compiler-owned API representation;
+              // the user-authored extent expression is not an implicit cast.
+              casted->SetExplicit(true);
               VST_DEBUG({
                 dbgs() << "Cast '" << PSTR(v) << "' at " << v->LOC() << "\n\t'"
                        << STR(pv_bty) << "' => '" << STR(BaseType::U32)

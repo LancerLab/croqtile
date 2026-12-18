@@ -27,7 +27,7 @@ __co__ void foo(int j, int k) {
 // Assertions are hoisted to the start of the branch (parameter, no local
 // barrier): they appear BEFORE `pre`, proving they are not stuck at USE_SITE
 // and not hoisted outside the if/else guard.
-// CHECK: if ((j < k)) {
+// CHECK: if (j < k) {
 // CHECK-NEXT: choreo::choreo_assert((static_cast<long long>(j) >= 0LL)
 // CHECK-NEXT: choreo::choreo_assert((static_cast<long long>(j) < 4LL)
 // CHECK-NEXT: int pre = (j * 2);

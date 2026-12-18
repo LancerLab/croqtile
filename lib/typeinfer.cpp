@@ -866,6 +866,8 @@ bool TypeInference::Visit(AST::Expr& n) {
       auto lty = NodeType(*n.GetL());
       if (auto aty = dyn_cast<ArrayType>(lty))
         SetNodeType(n, aty->RemainderType(1));
+      else if (isa<SpannedType>(lty))
+        SetNodeType(n, MakeUnknownType());
       cur_type = n.GetType();
       return true;
     }

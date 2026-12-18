@@ -9939,7 +9939,7 @@ bool CuteCodeGen::Visit(AST::InThreadsBlock& n) {
   warpspec_wgmma_arrived = false;
   waited_events_.clear();
   if (!n.stmts->None()) {
-    auto pred_str = ExprSTR(n.pred, false);
+    auto pred_str = StripOuterParens(ExprSTR(n.pred, false));
 
     // Detect warpspec pattern from active threads analysis.
     if (n.HasScopeThreadMask() && n.inthreads_level == ParallelLevel::GROUPx4 &&
@@ -9961,7 +9961,8 @@ bool CuteCodeGen::Visit(AST::IfElseBlock& n) {
   if (auto c = dyn_cast<AST::Call>(n.pred->GetReference()))
     IndStream() << "if (" << CallSTR(*c) << ") {\n";
   else
-    IndStream() << "if (" << ExprSTR(n.pred, IsHost()) << ") {\n";
+    IndStream() << "if (" << StripOuterParens(ExprSTR(n.pred, IsHost()))
+                << ") {\n";
   IncrIndent();
   emit_call = true;
   return true;
@@ -9979,7 +9980,8 @@ bool CuteCodeGen::Visit(AST::WhileBlock& n) {
   }
 
   IndStream() << "// while: " << n.LOC() << "\n";
-  IndStream() << "while (" << ExprSTR(n.pred, IsHost()) << ") {\n";
+  IndStream() << "while (" << StripOuterParens(ExprSTR(n.pred, IsHost()))
+               << ") {\n";
   IncrIndent();
 
   return true;

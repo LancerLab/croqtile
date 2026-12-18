@@ -150,7 +150,8 @@ void VectorMemory::accept(Choreo::Visitor& v) {
 void Assignment::accept(Choreo::Visitor& v) {
   v.BeforeVisit(*this);
 
-  da->accept(v);
+  if (da) da->accept(v);
+  if (lhs_expr) lhs_expr->accept(v);
   value->accept(v);
   v.Visit(*this);
 
