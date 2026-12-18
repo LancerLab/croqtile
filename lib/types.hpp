@@ -2215,6 +2215,10 @@ struct DeviceDataType final : public Type,
   bool ApprxEqual(const Type& ty) const override {
     if (data_type == BaseType::UNKNOWN) return false;
     if (ty.GetBaseType() == BaseType::UNKNOWN) return false;
+    // Foreign pointer casts (e.g. __to<"void*">(span)) lower to AddrType.
+    // Explicit pointer spelling bypasses type validation; accept it only
+    // when the destination parameter is itself a pointer.
+    if (isa<AddrType>(&ty)) return is_pointer;
     if (isa<ScalarType>(&ty)) {
       return ty.GetBaseType() == data_type ||
              IsValuePreservingCast(ty.GetBaseType(), data_type);
