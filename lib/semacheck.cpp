@@ -2536,6 +2536,41 @@ bool SemaChecker::VisitNode(AST::Call& n) {
 
   if (n.IsBIF()) {
     const auto func_name = n.function->name;
+    if (n.IsFill()) {
+      if (n.arguments->Count() != 2) {
+        Error1(n.LOC(),
+               "'fill' expects exactly 2 arguments (view, value), but got " +
+                   std::to_string(n.arguments->Count()) + ".");
+        return true;
+      }
+      auto dest = n.arguments->ValueAt(0);
+      auto value = n.arguments->ValueAt(1);
+      auto sty = GetSpannedType(NodeType(*dest));
+      if (!sty) {
+        Error1(dest->LOC(),
+               "fill expects a spanned view/buffer as its first argument, but "
+               "got '" +
+                   PSTR(NodeType(*dest)) + "'.");
+        return true;
+      }
+      auto elem = sty->ElementType();
+      if (!IsNumericOrBooleanType(elem)) {
+        Error1(dest->LOC(), "fill destination element type '" + STR(elem) +
+                                "' is not a scalar numeric or bool type.");
+      }
+      auto vty = NodeType(*value);
+      if (isa<VectorType>(vty)) {
+        Error1(value->LOC(),
+               "fill value must be a scalar expression; vector values are not "
+               "supported.");
+      } else if (!IsNumericOrBooleanType(ScalarOrVectorElementType(vty))) {
+        Error1(value->LOC(),
+               "fill value must be a scalar numeric or bool expression, but "
+               "got '" +
+                   PSTR(vty) + "'.");
+      }
+      return true;
+    }
     if (func_name == "assert") {
       auto cmp = n.arguments->ValueAt(0);
       if (auto cexpr = dyn_cast<AST::Expr>(cmp);

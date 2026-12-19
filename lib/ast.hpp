@@ -1792,7 +1792,7 @@ public:
 
 struct DeviceFunctionDecl;
 struct Call : public Node, public TypeIDProvider<Call> {
-  enum CallAttr : uint8_t {
+  enum CallAttr : uint16_t {
     NONE = 0,
     BIF = 0x1,
     COMPTIME = 0x2,
@@ -1801,7 +1801,8 @@ struct Call : public Node, public TypeIDProvider<Call> {
     ANNO = 0x10,
     LIBCALL = 0x20,
     ATOMIC = 0x40,
-    INTRINSIC = 0x80
+    INTRINSIC = 0x80,
+    FILL = 0x100
   };
   // Overload bitwise OR
   friend constexpr CallAttr operator|(CallAttr lhs, CallAttr rhs) {
@@ -1841,6 +1842,7 @@ public:
   bool IsAtomic() const { return (bool)(attr & ATOMIC); }
   bool IsLibCall() const { return (bool)(attr & LIBCALL); }
   bool IsIntrinsic() const { return (bool)(attr & INTRINSIC); }
+  bool IsFill() const { return (bool)(attr & FILL); }
 
   void SetBIF() { attr = attr | BIF; }
   void ClearBIF() { attr = static_cast<CallAttr>(attr & ~BIF); }

@@ -3294,6 +3294,20 @@ call_stmt
         $$ = AST::Make<AST::Call>(@1,
                 AST::Make<AST::Identifier>(@2, $2), $5, $3);
       }
+    | FILL LPAREN s_expr COMMA s_expr RPAREN {
+        auto args = AST::Make<AST::MultiValues>(@1, ", ");
+        args->Append($3);
+        args->Append($5);
+        $$ = AST::Make<AST::Call>(@1, AST::Make<AST::Identifier>(@1, "fill"),
+                                  args, AST::Call::BIF | AST::Call::FILL);
+      }
+    | FILL LPAREN subdata_expr COMMA s_expr RPAREN {
+        auto args = AST::Make<AST::MultiValues>(@1, ", ");
+        args->Append(AST::Make<AST::Expr>(@3, $3));
+        args->Append($5);
+        $$ = AST::Make<AST::Call>(@1, AST::Make<AST::Identifier>(@1, "fill"),
+                                  args, AST::Call::BIF | AST::Call::FILL);
+      }
     | ASSERT LPAREN s_expr COMMA cstrings RPAREN {
         auto mv = AST::Make<AST::MultiValues>(@1, ", ");
         mv->Append($3);

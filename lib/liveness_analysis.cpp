@@ -1827,6 +1827,17 @@ bool LivenessAnalyzer::Visit(AST::Assignment& n) {
     AddUse(current_stmt, sa->id->name);
     AddIsAlias(current_stmt, n.GetName());
     tracker_.AddAlias(n.GetName(), sa->id->name);
+  } else if (!n.AssignToDataElement() &&
+             dyn_cast<AST::ChunkAt>(AST::Ref(n.value))) {
+    auto chunk = cast<AST::ChunkAt>(AST::Ref(n.value));
+    stmt_linfo[current_stmt].buffer_related = true;
+    if (n.IsDecl())
+      AddDef(current_stmt, n.GetName());
+    else
+      AddUse(current_stmt, n.GetName());
+    AddIsAlias(current_stmt, n.GetName());
+    tracker_.AddAlias(n.GetName(), chunk->RefSymbol());
+    AddUse(current_stmt, GetAllSymbolicOperands(n.value.get()));
   } else {
     VST_DEBUG(dbgs() << "The assignment is not sel or sa: " << STR(n) << ".\n");
     if (n.AssignToDataElement()) {

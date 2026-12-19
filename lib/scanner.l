@@ -696,6 +696,7 @@ removed_stage "stage"[ \t]*<[ \t]*[0-9]+[ \t]*>[ \t]*\(
   ".index"   return Choreo::Parser::make_INDEX(yytext, loc);
   ".iota"    return Choreo::Parser::make_IOTA(yytext, loc);
   "mma"      return Choreo::Parser::make_MMA(yytext, loc);
+  "fill"     return Choreo::Parser::make_FILL(yytext, loc);
   ".fill"    return Choreo::Parser::make_FILL(yytext, loc);
   ".load"    return Choreo::Parser::make_LOAD(yytext, loc);
   ".store"   return Choreo::Parser::make_STORE(yytext, loc);

@@ -115,6 +115,17 @@
 See [Explicit Vectors](vector-dsl.md) for address, mask, mutability, and
 compatibility details.
 
+## Fill
+
+| Syntax | Description |
+|--------|-------------|
+| `fill(view, value)` | Fill a traversed view/buffer synchronously; elements outside the view stay untouched |
+
+`fill` accepts declared buffers, windows, tiled/subspan views, squeezed views,
+and aliases. The scalar value is converted to the destination element type.
+The compiler picks a memset, vector stores, or a safe scalar/strided fallback
+based on the view layout and target constraints.
+
 ## DMA Operations
 
 | Syntax | Description |

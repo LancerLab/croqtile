@@ -185,7 +185,7 @@ bool BufferAccessAnalyzer::Visit(AST::NamedVariableDecl& n) {
 }
 
 bool BufferAccessAnalyzer::Visit(AST::Assignment& n) {
-  if (report_mode_ && !n.da->AccessElement()) {
+  if (!n.da->AccessElement()) {
     if (auto chunk = dyn_cast<AST::ChunkAt>(AST::Ref(n.value))) {
       tracker_.AddAlias(n.GetName(), chunk->RefSymbol());
       return true;
@@ -343,6 +343,15 @@ bool BufferAccessAnalyzer::Visit(AST::FragReduce& n) {
 }
 
 bool BufferAccessAnalyzer::Visit(AST::Call& n) {
+  if (n.IsFill() && n.arguments && n.arguments->Count() == 2) {
+    RecordAll(AccessKind::READ, &n,
+              GetAllSymbolicOperands(n.arguments->ValueAt(1).get()),
+              AccessEntity::THREADS);
+    RecordAll(AccessKind::WRITE, &n,
+              GetAllSymbolicOperands(n.arguments->ValueAt(0).get()),
+              AccessEntity::THREADS);
+    return true;
+  }
   if (n.IsLibCall() &&
       CCtx().GetTarget().IsSynchronousReduceLibCall(n.function->name) &&
       n.arguments->Count() == 5) {

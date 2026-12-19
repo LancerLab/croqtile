@@ -3188,6 +3188,28 @@ bool EarlySemantics::Visit(AST::Call& n) {
 
   size_t ec = error_count;
 
+  if (n.IsFill()) {
+    if (n.arguments->Count() != 2) {
+      Error1(n.LOC(),
+             "'fill' expects exactly 2 arguments (view, value), but got " +
+                 std::to_string(n.arguments->Count()) + ".");
+    } else {
+      auto dest = n.arguments->ValueAt(0);
+      if (!GetSpannedType(NodeType(*dest)))
+        Error1(dest->LOC(),
+               "fill expects a spanned view/buffer as its first argument, "
+               "but got '" +
+                   PSTR(NodeType(*dest)) + "'.");
+    }
+    if (!CCtx().GetTarget().SupportsFill())
+      Error1(n.LOC(), "'fill' is not supported by the current target '" +
+                          CCtx().TargetName() + "'.");
+    if (pl_depth == 0)
+      Error1(n.LOC(), "'fill' must be used inside a parallel-by block.");
+    SetNodeType(n, MakeVoidType());
+    return ec == error_count;
+  }
+
   // Promote croq:: namespaced calls to BIF status
   if (!n.IsBIF() && n.function->name.rfind("croq::", 0) == 0) { n.SetBIF(); }
 

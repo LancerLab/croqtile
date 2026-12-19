@@ -212,7 +212,7 @@ struct TargetInfo {
 
 class Target {
 public:
-  virtual ~Target(){};
+  virtual ~Target() {};
 
   // Target hooks -- keep these abstract
   virtual const std::string Name() const = 0;
@@ -708,6 +708,10 @@ public:
   // source or script emission).  Targets that return true default to
   // compile_binary mode and reject -es/-gs.
   virtual bool IsBinaryOnlyCodeGen() const { return false; }
+
+  // Whether synchronous fill(view, value) lowering is implemented by this
+  // target's code generator.
+  virtual bool SupportsFill() const { return false; }
 
   virtual bool PlanCodeGenStages(ASTPipeline&) const = 0;
 
