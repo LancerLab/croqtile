@@ -121,7 +121,7 @@ compatibility details.
 |--------|-------------|
 | `dma.copy src => dst` | Sync copy |
 | `dma.copy.async src => shared` | Async copy to storage |
-| `dma.pad<low, high, mid, val> src => dst` | Pad during transfer |
+| `dma.pad<low, high, mid, val> src => dst` | Pad during transfer; `mid` adds elements between adjacent source elements |
 | `dma.transp<perm> src => dst` | Transpose during transfer |
 | `dma.any` | Placeholder future |
 | `dma.copy.async src => dst after f` | Chained DMA |

@@ -79,8 +79,6 @@ __co__ auto foo(f32 [36] input) {
 }
 ```
 
-Using `chunkat` on both source and destination simultaneously is rarely supported by target platforms.
-
 ## Composing ChunkAt with Other View Ops
 
 `chunkat` can be chained after `span_as` for reshape-then-tile patterns:

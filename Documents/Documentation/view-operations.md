@@ -8,12 +8,12 @@ Croqtile provides a family of **view operations** for selecting, reshaping, and 
 
 The operations fall into two levels:
 
-**High-level (regular tiling):** assume the data divides evenly into equal-sized blocks. Most kernel code lives here.
+**High-level (regular tiling):** `chunkat` derives equal-sized blocks from bounded loop variables; `subspan` selects fixed-extent tiles from a tile grid. Most kernel code lives here.
 
 | Operation | Syntax | Best For |
 |-----------|--------|----------|
 | `chunkat` | `data.chunkat(p, index)` | Natural partitioning driven by bounded variables, iterating in order |
-| `subspan.at` | `data.subspan(extents).at(coords)` | Fixed tile extents at any computed anchor |
+| `subspan.at` | `data.subspan(extents).at(coords)` | Fixed tile extents selected by tile-grid indices |
 | `subspan.step.at` | `data.subspan(extents).step(strides).at(coords)` | Fixed tiles with spacing between them |
 | `span_as` | `data.span_as([new_shape])` | Reshape / reinterpret the shape before tiling |
 
@@ -75,7 +75,7 @@ dma.copy f.span_as([12, 9]) => output.chunkat(x, y);
 
 ## `view(...).from(...)` -- Explicit Window (low-level)
 
-This is the most general view form and the only one with explicit per-dimension stride control. Unlike `subspan` and `chunkat`, it makes no assumption that the data partitions evenly. Use it for sliding windows, non-unit strides, and any access pattern that does not fit a regular tiling.
+This is the lowest-level view form: it takes an element-coordinate window origin and optional per-dimension strides. Use it for sliding windows, non-unit strides, and any access pattern that does not fit a tile grid.
 
 ```choreo
 __co__ void foo(f32 [64, 32] a) {
@@ -95,13 +95,13 @@ The syntax `a.view(extents).from(offsets)`:
 
 **Stride vs. step:** The strides here are memory-layout strides -- they describe how elements are laid out in the source buffer (i.e., how many elements to skip per step in each dimension). This is a low-level concept distinct from `subspan(...).step(...)`, which describes the spacing between adjacent tiles in a regular tiling.
 
-**`span_as` limitation:** `span_as` requires contiguous layout. If `view.from` produces a non-contiguous view (i.e., strides do not match a compact layout), `span_as` cannot be applied to it.
+**`span_as` limitation:** `span_as` should only be applied to contiguous layout. When a DMA operand has a non-contiguous `span_as`, the compiler emits a warning only rather than rejecting it; such use remains unsupported and its layout must not be relied on.
 
 *(Reference: `tests/infer/view_from.co`)*
 
-## `subspan(...).at(...)` -- Fixed Tile at Any Anchor
+## `subspan(...).at(...)` -- Fixed Tile by Tile-Grid Index
 
-`subspan` and `chunkat` both assume even partitioning, but they differ in how the tile is selected. `chunkat` accesses tiles in the natural order of its loop variables. `subspan(...).at(...)` lets you pick any tile by supplying explicit anchor coordinates -- the tile does not have to correspond to a loop-variable iteration:
+`subspan` specifies a fixed tile extent for each dimension; it does not require the dimension to divide evenly. `chunkat` derives the tile shape from loop bounds and accesses tiles in natural loop order. `subspan(...).at(...)` selects a tile by tile-grid index: each `.at(...)` coordinate is a tile index, and the element offset is `index * extent` per dimension (then projected through the source's physical strides). The tile does not have to correspond to a loop-variable iteration:
 
 ```choreo
 __co__ auto foo(s32 [32, 18, 9] a) {
@@ -119,8 +119,9 @@ __co__ auto foo(s32 [32, 18, 9] a) {
 `a.subspan(2, 2, 1).at(x, p, y)`:
 
 - The tile shape is explicitly `[2, 2, 1]`.
-- The anchor coordinate `(x, p, y)` is computed from bounded variables.
-- The tile is a contiguous region of size `[2, 2, 1]` starting at the anchor.
+- The `.at(x, p, y)` coordinates are tile-grid indices, typically computed from bounded variables; the element origin is `(x * 2, p * 2, y * 1)` in the source.
+- The selected tile is a window of shape `[2, 2, 1]` that keeps the source's physical strides; it is not necessarily a physically contiguous region (for example, when a tile spans only part of a source row).
+- For an arbitrary element-coordinate origin or explicit strides, use `view(...).from(...)`.
 
 The extents can include i-tuples and expressions:
 
@@ -161,11 +162,11 @@ Is the data divided into equal-sized tiles?
   NO  --> view(...).from(...) [low-level; explicit element strides; most general]
   YES --> Does the access pattern follow natural loop order?
     YES --> chunkat [simplest; tile shape and index from bounded variables]
-    NO  --> subspan(...).at(...) [any tile by explicit anchor]
+    NO  --> subspan(...).at(...) [tile by explicit tile-grid indices]
               + .step(...) if tile spacing != tile size
 
 Need to reshape before tiling?
-  --> span_as [requires contiguous layout; cannot follow a non-contiguous view.from]
+  --> span_as [requires contiguous layout; non-contiguous DMA operand only warns and is unsupported]
 ```
 
 ## Shape Inference Implications
@@ -173,6 +174,6 @@ Need to reshape before tiling?
 Different view operations push the compiler through different shape and stride inference paths. If shape inference reports errors or unexpected results, try rewriting the access with a different view form before changing declared shapes. A practical order to try:
 
 1. `chunkat` -- natural partitions in loop order
-2. `subspan(...).at(...)` -- any fixed-extent tile at an explicit anchor
+2. `subspan(...).at(...)` -- fixed-extent tile by explicit tile-grid indices
 3. `subspan(...).step(...).at(...)` -- when tile spacing differs from tile size
 4. `view(...).from(...)` -- when even partitioning cannot be assumed or stride control is needed

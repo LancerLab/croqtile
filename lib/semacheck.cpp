@@ -1614,7 +1614,8 @@ bool SemaChecker::VisitNode(AST::DMA& n) {
         }
 
         auto pad_length =
-            h_i->Opts().GetVal() + l_i->Opts().GetVal() + m_i->Opts().GetVal();
+            h_i->Opts().GetVal() + l_i->Opts().GetVal() +
+            (f_shape.ValueAt(i) - sbe::nu(1)) * m_i->Opts().GetVal();
         if (!IsValueItemEqual(f_shape.ValueAt(i) + pad_length,
                               t_shape.ValueAt(i))) {
           Error1(n.LOC(), "Type inconsistent between DMA 'from'(" + PSTR(fty) +

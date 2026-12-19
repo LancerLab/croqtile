@@ -2671,7 +2671,7 @@ bool EarlySemantics::Visit(AST::DMA& n) {
     auto pcfg = dyn_cast<PadConfig>(n.config);
     if (!pcfg) {
       Error1(n.LOC(), "The DMA PAD config is incorrect. The correct form: "
-                      "dma.pad(.async)<{pad_highs}, {pad_lows}, {pad_mids}, "
+                      "dma.pad(.async)<{pad_lows}, {pad_highs}, {pad_mids}, "
                       "padding value>.");
     } else if (pcfg->pad_high->Count() != pcfg->pad_low->Count() ||
                (pcfg->pad_low->Count() != pcfg->pad_mid->Count())) {

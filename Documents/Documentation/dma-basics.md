@@ -103,6 +103,20 @@ dma.pad<{1, 0, 3}, {0, 1, 2}, {0, 0, 0}, 0.1f> input => shared;
 
 Support for operations beyond `dma.copy` varies by target platform.
 
+For `dma.pad`, each dimension is configured by `pad_low`, `pad_high`,
+`pad_mid`, and one scalar `pad_value`:
+
+- `pad_low`: elements added at the lowest edge of the dimension;
+- `pad_high`: elements added at the highest edge of the dimension;
+- `pad_mid`: elements added between each two adjacent source elements of the
+  dimension (so a source length of 1 adds no mid elements);
+- destination dimension for a source extent `S`:
+  `S + pad_low + pad_high + (S - 1) * pad_mid`.
+
+For example, a source of shape `[5, 4]` with `pad_low = {1, 0}`,
+`pad_high = {0, 2}`, and `pad_mid = {1, 0}` produces
+`[5 + 1 + 0 + (5 - 1) * 1, 4 + 0 + 2 + (4 - 1) * 0]` = `[10, 6]`.
+
 ## Destination Expressions
 
 The destination can be either an explicit buffer or a **storage keyword**:
@@ -163,4 +177,29 @@ See [Multi-Buffering Patterns](dma-advanced.md) for the full pattern.
 
 ## Source and Destination Shape Rule
 
-When both source and destination are explicit spanned data (not a storage keyword), the Croqtile compiler requires them to have **the same shape and element type**. Shape transformations (padding, transposing) modify the destination shape according to the DMA configuration.
+For every dimension, let `S` be the selected source extent and `D` the
+destination logical extent (the declared symbol shape or the destination
+tile/window shape). `dma.copy` and `dma.pad` follow the same padding rule:
+
+- `0 <= S <= D` is required in every dimension. `S > D` is an error: a
+  compile-time error when statically provable, otherwise a runtime shape check.
+  The compiler never silently truncates a transfer.
+- `S == D` copies directly.
+- `S < D` fills the unmatched high-side region with the pad value. `dma.copy` is
+  shorthand for `dma.pad<low = 0, high = D - S, mid = 0, pad_value = 0>`. This
+  applies uniformly to declared-symbol destinations and tiled destinations.
+- A destination inferred from a storage keyword (for example `=> shared`) takes
+  its shape from the source expression, so `D == S` and no padding is added.
+- When a destination tile's logical extent `D` exceeds the runtime extent `P`
+  of its backing parent buffer, the DTE descriptor bounded by the parent buffer
+  clips the write to `P`. Padding never writes outside the parent buffer.
+
+On targets whose padded DTE operation has no destination-offset argument
+(`pad`/`slice_pad`), a padded destination tile must be contiguous:
+
+- a provably contiguous destination lowers to `pad`/`slice_pad`;
+- a provably non-contiguous destination is a compile-time error; pad into a
+  separate contiguous buffer and then `dma.copy` to the destination window;
+- a destination whose contiguity depends on runtime shape/strides emits a
+  runtime contiguity check. If runtime checks are disabled, an unproven layout
+  is rejected at compile time instead of generating an unchecked transfer.

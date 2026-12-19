@@ -3,7 +3,7 @@
 #include "choreo.h"
 
 __co__ auto pad(s32 [30, 60] input, int L1, int L2, int H1, int H2, int V) {
-  s32[input.span(0)+L1+H1+1, input.span(1)+L2+H2] output;
+  s32[input.span(0)+L1+H1+(input.span(0)-1), input.span(1)+L2+H2] output;
 
   parallel p by 1 {
     input_s = dma.copy.async input => shared;

@@ -1223,14 +1223,19 @@ bool ShapeInference::Visit(AST::DMA& n) {
       return false;
     }
 
+    auto from_dims = vn.Flatten(from_vn);
+    auto one_vn = vn.NumSign(vn.ValueItemToSignature(sbe::nu(1), true));
     auto mss = m_sn();
     for (size_t i = 0; i < size; ++i) {
       // Keep intermediate pad expressions value-numbered so downstream
       // simplification can safely query NumSign on nested signatures.
       auto h_l_vn = vn.MakeOpNum(Op::Add, GetSign(*pcfg->pad_high->ValueAt(i)),
                                  GetSign(*pcfg->pad_low->ValueAt(i)));
-      auto pad_vn = vn.MakeOpNum(Op::Add, vn.SignNum(h_l_vn),
-                                 GetSign(*pcfg->pad_mid->ValueAt(i)));
+      auto gaps = vn.MakeOpNum(Op::Sub, from_dims[i], one_vn);
+      auto gap_vn = vn.MakeOpNum(
+          Op::Mul, gaps, vn.NumSign(GetSign(*pcfg->pad_mid->ValueAt(i))));
+      auto pad_vn =
+          vn.MakeOpNum(Op::Add, vn.SignNum(h_l_vn), vn.SignNum(gap_vn));
       // now generate signature for original signature plus padding values
       mss->Append(vn.SignNum(pad_vn));
     }
