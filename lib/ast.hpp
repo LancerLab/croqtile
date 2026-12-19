@@ -2154,19 +2154,23 @@ struct Parameter : public Node, public TypeIDProvider<Parameter> {
   ptr<Identifier> sym = nullptr;
   bool pass_by_ref = false;
   ParamAttr attr = ParamAttr::NONE;
+  bool optional = false;
 
   Parameter(const location& l, const ptr<DataType>& t,
             const ptr<Identifier>& n = nullptr, bool r = false,
-            ParamAttr a = ParamAttr::NONE)
-      : Node(l), type(t), sym(n), pass_by_ref(r), attr(a) {
+            ParamAttr a = ParamAttr::NONE, bool opt = false)
+      : Node(l), type(t), sym(n), pass_by_ref(r), attr(a), optional(opt) {
     assert(t && "invalid parameter without a type.");
   }
 
   bool HasSymbol() const { return (bool)sym; }
   ParamAttr GetAttr() const { return attr; }
+  bool IsOptional() const { return optional; }
+  void SetOptional(bool o = true) { optional = o; }
 
   ptr<Node> CloneImpl() const override {
-    return Make<Parameter>(LOC(), CloneP(type), CloneP(sym), pass_by_ref, attr);
+    return Make<Parameter>(LOC(), CloneP(type), CloneP(sym), pass_by_ref, attr,
+                           optional);
   }
 
   void Print(std::ostream& os, const std::string& prefix = {},
@@ -2174,6 +2178,7 @@ struct Parameter : public Node, public TypeIDProvider<Parameter> {
     type->Print(os, prefix + " type: ");
     if (sym) sym->Print(os, ", symbol: ");
     if (pass_by_ref) os << "(pass by ref)";
+    if (optional) os << ", optional";
     if (attr != ParamAttr::NONE) os << ", attr: " << STR(attr);
     if (with_type) os << "<{" << PSTR(GetType()) << "}>";
   }

@@ -49,6 +49,16 @@ private:
   std::unordered_set<std::string> mma_fragment_symbols;
   std::unordered_set<const AST::DataAccess*> vector_memory_addresses;
 
+  std::unordered_set<std::string> optional_global_params;
+  struct OptionalGuardFrame {
+    std::unordered_set<std::string> then_guard;
+    std::unordered_set<std::string> else_guard;
+    std::unordered_set<std::string> active_guard;
+    bool presence_test = false;
+  };
+  std::vector<OptionalGuardFrame> optional_guard_frames;
+  int in_optional_presence_pred = 0;
+
   // Intrinsic passthrough: prefixes registered via __pragma_croq_intrinsic
   // are stored in CCtx() and checked via CCtx().MatchIntrinsicPrefix().
   bool MatchIntrinsicPrefix(const std::string& name) const {
@@ -60,6 +70,11 @@ private:
 private:
   bool BeforeVisitImpl(AST::Node&) override;
   bool AfterVisitImpl(AST::Node&) override;
+  bool InMidVisitImpl(AST::Node&) override;
+
+  ptr<AST::Identifier> GetOptionalPresenceId(const ptr<AST::Expr>&,
+                                             bool&) const;
+  bool IsOptionalGuarded(const std::string&) const;
 
   bool ReportErrorWhenUseBeforeDefine(const location&, const std::string&);
   bool ReportErrorWhenViolateODR(const location&, const std::string&,

@@ -150,3 +150,38 @@ TEST_F(HeaderTest, SpanDataCopyTest) {
         for (size_t l = 0; l < s[3]; ++l)
           ASSERT_TRUE((size_t)in[i][j][k][l] == i + j + k + l);
 }
+
+TEST_F(HeaderTest, OptionalSpanViewTest) {
+  float data[6] = {1, 2, 3, 4, 5, 6};
+  const float* cdata = data;
+  void* vdata = data;
+  const void* cvdata = data;
+
+  auto present = choreo::make_spanview_opt<2, choreo::f32>(data, {2, 3});
+  ASSERT_TRUE(present.has_value());
+  ASSERT_TRUE(present->shape()[0] == 2);
+  ASSERT_TRUE(present->shape()[1] == 3);
+  ASSERT_TRUE(present->data() == data);
+  ASSERT_TRUE(present->data()[5] == 6.0f);
+
+  auto from_const = choreo::make_spanview_opt<2, choreo::f32>(cdata, {2, 3});
+  auto from_void = choreo::make_spanview_opt<2, choreo::f32>(vdata, {2, 3});
+  auto from_const_void =
+      choreo::make_spanview_opt<2, choreo::f32>(cvdata, {2, 3});
+  ASSERT_TRUE(from_const.has_value());
+  ASSERT_TRUE(from_void.has_value());
+  ASSERT_TRUE(from_const_void.has_value());
+  ASSERT_TRUE(from_const->data() == data);
+  ASSERT_TRUE(from_void->data() == data);
+  ASSERT_TRUE(from_const_void->data() == data);
+
+  auto from_nullptr =
+      choreo::make_spanview_opt<2, choreo::f32>(nullptr, {2, 3});
+  auto from_typed_null = choreo::make_spanview_opt<2, choreo::f32>(
+      static_cast<float*>(nullptr), {2, 3});
+  auto from_void_null = choreo::make_spanview_opt<2, choreo::f32>(
+      static_cast<void*>(nullptr), {2, 3});
+  ASSERT_FALSE(from_nullptr.has_value());
+  ASSERT_FALSE(from_typed_null.has_value());
+  ASSERT_FALSE(from_void_null.has_value());
+}

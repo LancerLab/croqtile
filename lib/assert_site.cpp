@@ -339,13 +339,21 @@ void AssertSite::HoistAssertions(AST::ChoreoFunction* fnode) {
       AST::Node* parent = scope_map.at(cur);
       if (!parent || parent == cur) break;
       ValueItem guard_pred = GetInvalidValueItem();
-      if (auto ie = dyn_cast<AST::IfElseBlock>(parent))
+      bool conditional_guard = false;
+      if (auto ie = dyn_cast<AST::IfElseBlock>(parent)) {
         guard_pred = ie->GetIfScopePredicate();
-      else if (auto w = dyn_cast<AST::WhileBlock>(parent))
+        // Optional presence tests are represented as a syntactic note rather
+        // than a value-number predicate; assertions inside the guarded branch
+        // still must stay inside that branch.
+        if (auto pred = ie->GetPred();
+            pred && pred->HasNote("optional_presence"))
+          conditional_guard = true;
+      } else if (auto w = dyn_cast<AST::WhileBlock>(parent))
         guard_pred = w->GetScopePredicate();
       else if (auto it = dyn_cast<AST::InThreadsBlock>(parent))
         guard_pred = it->GetScopePredicate();
-      if (IsValidValueItem(guard_pred) && !VIBool(guard_pred) &&
+      if ((conditional_guard ||
+           (IsValidValueItem(guard_pred) && !VIBool(guard_pred))) &&
           node_order.count(parent)) {
         hoisted = NodeSite(parent, node_order[parent],
                            AssertionEmitPosition::IN_BLOCK);

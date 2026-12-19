@@ -823,6 +823,34 @@ parameter
     | param_storage param_type pass_by_ref {
         $$ = AST::Make<AST::Parameter>(@1, $2, AST::Make<AST::Identifier>(@2), $3, ParamAttr::GLOBAL_INPUT);
       }
+    | param_storage param_type pass_by_ref IDENTIFIER QES {
+        if ($1 != Storage::GLOBAL)
+          Parser::error(@5,
+              "optional marker '?' is only allowed on global parameters.");
+        symtab.AddSymbol($4, $2->GetType());
+        $$ = AST::Make<AST::Parameter>(@1, $2,
+              AST::Make<AST::Identifier>(@4, $4), $3, ParamAttr::GLOBAL_INPUT,
+              true);
+      }
+    | param_storage param_type pass_by_ref QES {
+        Parser::error(@4, "optional parameters must be named.");
+        $$ = AST::Make<AST::Parameter>(@1, $2,
+              AST::Make<AST::Identifier>(@1), $3, ParamAttr::GLOBAL_INPUT,
+              true);
+      }
+    | param_type pass_by_ref IDENTIFIER QES {
+        Parser::error(@4,
+            "optional marker '?' is only allowed on global parameters.");
+        symtab.AddSymbol($3, $1->GetType());
+        $$ = AST::Make<AST::Parameter>(@1, $1,
+              AST::Make<AST::Identifier>(@3, $3), $2, ParamAttr::NONE, true);
+      }
+    | param_type pass_by_ref QES {
+        Parser::error(@3,
+            "optional marker '?' is only allowed on global parameters.");
+        $$ = AST::Make<AST::Parameter>(@1, $1,
+              AST::Make<AST::Identifier>(@1), $2, ParamAttr::NONE, true);
+      }
     ;
 
 pass_by_ref

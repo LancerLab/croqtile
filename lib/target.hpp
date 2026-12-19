@@ -346,6 +346,10 @@ public:
   virtual bool SupportsExplicitVectorCursor(const ArchId& /*arch*/) const {
     return false;
   }
+  // Whether the target lowers optional global span parameters.
+  virtual bool SupportsOptionalGlobalSpan(const ArchId& /*arch*/) const {
+    return false;
+  }
   // Role-aware explicit-vector validation. The default preserves the legacy
   // element-type/lane-count query; targets with dtype-dependent address
   // materialization may override this richer interface.

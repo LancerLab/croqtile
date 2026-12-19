@@ -331,6 +331,11 @@ bool ShapeInference::Visit(AST::Expr& n) {
   TraceEachVisit(n);
   if (cannot_proceed) return true;
 
+  if (n.HasNote("optional_presence")) {
+    cur_vn.Invalidate();
+    return true;
+  }
+
   if (!CanBeValueNumbered(&n)) {
     cur_vn.Invalidate();
     return true;
@@ -2415,6 +2420,11 @@ bool ShapeInference::Visit(AST::InThreadsBlock& n) {
 
 bool ShapeInference::Visit(AST::IfElseBlock& n) {
   TraceEachVisit(n);
+
+  if (n.GetPred()->HasNote("optional_presence")) {
+    InvalidateVisitorValNOs();
+    return true;
+  }
 
   if (!isa<AST::Call>(n.GetPred()) && HasValNo(*n.GetPred())) {
     auto valno = GetValNo(*n.GetPred());

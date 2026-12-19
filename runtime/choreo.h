@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <random>
 #include <sstream>
@@ -1155,6 +1156,48 @@ __co_any__ spanned_view<typename std::remove_const<T>::type, Rank>
 make_spanview(T* ptr, std::initializer_list<size_t> init) {
   using U = typename std::remove_const<T>::type;
   return spanned_view<U, Rank>(const_cast<U*>(ptr), make_mdspan<Rank>(init));
+}
+
+// Optional view for nullable global kernel parameters. Returns std::nullopt
+// when the backing pointer is null.
+template <size_t Rank, typename T>
+__co_any__
+    std::optional<spanned_view<typename std::remove_const<T>::type, Rank>>
+    make_spanview_opt(std::nullptr_t, std::initializer_list<size_t>) {
+  return std::nullopt;
+}
+
+template <size_t Rank, typename T>
+__co_any__
+    std::optional<spanned_view<typename std::remove_const<T>::type, Rank>>
+    make_spanview_opt(T* ptr, std::initializer_list<size_t> init) {
+  using U = typename std::remove_const<T>::type;
+  if (!ptr) return std::nullopt;
+  return spanned_view<U, Rank>(const_cast<U*>(ptr), make_mdspan<Rank>(init));
+}
+
+template <size_t Rank, typename T>
+__co_any__
+    std::optional<spanned_view<typename std::remove_const<T>::type, Rank>>
+    make_spanview_opt(void* ptr, std::initializer_list<size_t> init) {
+  static_assert(!std::is_void<T>::value, "T must not be void");
+  static_assert(std::is_object<T>::value, "T must be an object type");
+  using U = typename std::remove_const<T>::type;
+  if (!ptr) return std::nullopt;
+  return spanned_view<U, Rank>(reinterpret_cast<U*>(ptr),
+                               make_mdspan<Rank>(init));
+}
+
+template <size_t Rank, typename T>
+__co_any__
+    std::optional<spanned_view<typename std::remove_const<T>::type, Rank>>
+    make_spanview_opt(const void* ptr, std::initializer_list<size_t> init) {
+  static_assert(!std::is_void<T>::value, "T must not be void");
+  static_assert(std::is_object<T>::value, "T must be an object type");
+  using U = typename std::remove_const<T>::type;
+  if (!ptr) return std::nullopt;
+  return spanned_view<U, Rank>(const_cast<U*>(reinterpret_cast<const U*>(ptr)),
+                               make_mdspan<Rank>(init));
 }
 
 // void* version

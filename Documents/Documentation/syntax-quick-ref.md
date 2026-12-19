@@ -73,12 +73,33 @@
 | From shape | `f32 [input.span] out` |
 | Parameter | `__co__ void f(f32 [M,K] x)` |
 | Strided global parameter | `__co__ void f(global f32 [M, K : ROW, 1] x)` |
+| Optional global parameter | `global f32 [N] x?` |
 
 A strided global parameter declares an extent and an element stride for every
 axis with `shape : strides`; the two lists must have the same rank. The address
 of logical element `(m, k)` is `base + m * ROW + k * 1`. Strides must be
 positive and may be constants or symbolic names visible in the kernel body.
 Omitting `: strides` keeps the dense row-major layout.
+
+## Optional Global Span Parameters
+
+| Syntax | Description |
+|--------|-------------|
+| `global f32 [N] a?` | Nullable global span parameter (supported targets) |
+| `if (a) { ... }` | Presence test; `a` is usable only inside the guarded branch |
+| `if (!a) { ... } else { ... }` | Negated presence test (`a` is guarded in `else`) |
+| `choreo::make_spanview_opt<Rank, T>(ptr, {dims...})` | Host helper returning `std::nullopt` for a null pointer |
+
+A trailing `?` on a global spanned parameter name marks the parameter optional.
+An optional parameter is passed as `std::optional<choreo::spanned_view<T, Rank>>`
+on the host; the device ABI keeps a raw pointer plus scalar dimensions, with
+null represented by a null pointer. Shape validation is skipped when the
+optional is absent, and an engaged optional with a null backing pointer is
+diagnosed on the host. Using an optional span outside its `if (x)` guard is a
+compile error, and `if (x)` on a non-optional global span has no presence
+semantics. A symbolic dimension defined only by optional parameters evaluates to
+zero when all of them are absent; shared optional dimensions are checked only
+for present parameters.
 
 ## Parallel-By
 

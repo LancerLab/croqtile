@@ -552,7 +552,8 @@ public:
     for (auto param : n.values) {
       cgi.AddSymbolDetail(fname,
                           {InScopeName(param->sym->name), param->GetType(),
-                           param->pass_by_ref, index++, param->GetAttr()});
+                           param->pass_by_ref, index++, param->GetAttr(), "",
+                           false, param->IsOptional()});
     }
     return true;
   }

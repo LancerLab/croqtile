@@ -25,6 +25,7 @@ struct SymbolDetail {
   int p_index = -1; // index of parameter in choreo function decl
   ParamAttr attr = ParamAttr::NONE;
   bool need_iv_prefix = false;
+  bool optional = false;
 
 public:
   // information used for codegen
@@ -37,9 +38,9 @@ public:
 
   SymbolDetail(const std::string& n, const ptr<Type>& t, bool ref = false,
                int index = -1, ParamAttr a = ParamAttr::NONE,
-               const std::string& ret = "", bool iv = false)
+               const std::string& ret = "", bool iv = false, bool opt = false)
       : name(n), type(t), rty_str(ret), is_reference(ref), p_index(index),
-        attr(a), need_iv_prefix(iv) {}
+        attr(a), need_iv_prefix(iv), optional(opt) {}
 
   bool IsParameter() const { return p_index != -1; }
   bool IsReturn() const { return !rty_str.empty(); }
@@ -791,9 +792,9 @@ protected:
     return DefaultSpannedOffsetService();
   }
 
-  virtual ValueItem
-  ComputeChunkOffset(const AST::ChunkAt& ca,
-                     size_t end_idx = std::numeric_limits<size_t>::max()) const {
+  virtual ValueItem ComputeChunkOffset(
+      const AST::ChunkAt& ca,
+      size_t end_idx = std::numeric_limits<size_t>::max()) const {
     auto base = GetSpannedType(GetSymbolType(ca.RefSymbol()));
     assert(base && "ChunkAt base symbol must have a spanned type.");
     return GetSpannedOffsetService().Compute(ca, base->GetStrides(), end_idx);

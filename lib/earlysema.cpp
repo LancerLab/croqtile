@@ -100,6 +100,36 @@ static void VectorizeLastCoordinate(const AST::ptr<AST::DataAccess>& access,
   access->indices->SetValueAt(last, indexed);
 }
 
+ptr<AST::Identifier>
+EarlySemantics::GetOptionalPresenceId(const ptr<AST::Expr>& pred,
+                                      bool& negated) const {
+  negated = false;
+  if (!pred) return nullptr;
+  ptr<AST::Node> node = pred;
+  while (node) {
+    auto expr = dyn_cast<AST::Expr>(node);
+    if (!expr) break;
+    if (auto ref = expr->GetReference()) {
+      node = ref;
+      continue;
+    }
+    if (expr->IsUnary() && expr->GetOp() == Op::LogicNot) {
+      negated = !negated;
+      node = expr->GetR();
+      continue;
+    }
+    break;
+  }
+  return dyn_cast<AST::Identifier>(node);
+}
+
+bool EarlySemantics::IsOptionalGuarded(const std::string& name) const {
+  for (auto it = optional_guard_frames.rbegin();
+       it != optional_guard_frames.rend(); ++it)
+    if (it->active_guard.count(name)) return true;
+  return false;
+}
+
 bool EarlySemantics::BeforeVisitImpl(AST::Node& n) {
   if (auto vm = dyn_cast<AST::VectorMemory>(&n))
     vector_memory_addresses.insert(vm->Address().get());
@@ -121,6 +151,9 @@ bool EarlySemantics::BeforeVisitImpl(AST::Node& n) {
     integer_constants.clear();
     mma_fragment_symbols.clear();
     vector_memory_addresses.clear();
+    optional_global_params.clear();
+    optional_guard_frames.clear();
+    in_optional_presence_pred = 0;
   } else if (auto pb = dyn_cast<AST::ParallelBy>(&n)) {
     if (pl_depth == 0) pb->SetOuter(true);
     pl_depth++;
@@ -211,8 +244,32 @@ bool EarlySemantics::BeforeVisitImpl(AST::Node& n) {
                  "' in the " + (fr->dim == 0 ? "column" : "row") +
                  " direction (dim=" + std::to_string(fr->dim) + ").");
     }
+  } else if (auto ie = dyn_cast<AST::IfElseBlock>(&n)) {
+    OptionalGuardFrame frame;
+    bool negated = false;
+    auto id = GetOptionalPresenceId(ie->pred, negated);
+    if (id && optional_global_params.count(id->name)) {
+      frame.presence_test = true;
+      if (negated)
+        frame.else_guard.insert(id->name);
+      else
+        frame.then_guard.insert(id->name);
+      frame.active_guard = frame.then_guard;
+      ++in_optional_presence_pred;
+      ie->pred->AddNote("optional_presence", id->name);
+      id->AddNote("optional_presence", id->name);
+    }
+    optional_guard_frames.push_back(std::move(frame));
   }
 
+  return true;
+}
+
+bool EarlySemantics::InMidVisitImpl(AST::Node& n) {
+  if (isa<AST::IfElseBlock>(&n) && !optional_guard_frames.empty()) {
+    auto& frame = optional_guard_frames.back();
+    if (frame.presence_test) frame.active_guard = frame.else_guard;
+  }
   return true;
 }
 
@@ -254,6 +311,13 @@ bool EarlySemantics::AfterVisitImpl(AST::Node& n) {
     assign_id = "";
   } else if (isa<AST::ForeachBlock>(&n) || isa<AST::WhileBlock>(&n)) {
     inside_loop = false;
+  } else if (isa<AST::IfElseBlock>(&n)) {
+    assert(!optional_guard_frames.empty());
+    optional_guard_frames.pop_back();
+  } else if (isa<AST::ChoreoFunction>(&n)) {
+    optional_global_params.clear();
+    optional_guard_frames.clear();
+    in_optional_presence_pred = 0;
   }
 
   return true;
@@ -338,6 +402,11 @@ bool EarlySemantics::Visit(AST::Expr& n) {
 
   if (in_template_param) {
     SetNodeType(n, MakeIntegerType());
+    return true;
+  }
+
+  if (n.HasNote("optional_presence")) {
+    SetNodeType(n, MakeBooleanType());
     return true;
   }
 
@@ -2279,6 +2348,13 @@ bool EarlySemantics::Visit(AST::Identifier& n) {
     return true;
   }
 
+  if (!in_decl && optional_global_params.count(n.name) &&
+      !IsOptionalGuarded(n.name) && in_optional_presence_pred == 0) {
+    Error1(n.LOC(), "optional parameter '" + n.name +
+                        "' can only be used inside an 'if (" + n.name +
+                        ")' guard.");
+  }
+
   if (in_decl) {
     if (allow_named_dim) {
       if (!SSTab().DeclaredInScope(n.name))
@@ -2328,6 +2404,16 @@ bool EarlySemantics::Visit(AST::Parameter& n) {
     }
   }
 
+  if (n.IsOptional()) {
+    if (!CCtx().TargetSupportsOptionalGlobalSpan())
+      Error1(n.LOC(), "optional global parameters are not supported by "
+                      "target '" +
+                          CCtx().TargetName() + "'.");
+    if (n.GetAttr() != ParamAttr::GLOBAL_INPUT || !isa<SpannedType>(nty))
+      Error1(n.LOC(), "optional parameters must be global spanned parameters.");
+    if (!n.HasSymbol()) Error1(n.LOC(), "optional parameters must be named.");
+  }
+
   if (n.GetAttr() == ParamAttr::GLOBAL_INPUT) {
     if (auto sty = dyn_cast<SpannedType>(nty))
       sty->SetStorage(Storage::GLOBAL);
@@ -2366,6 +2452,7 @@ bool EarlySemantics::Visit(AST::Parameter& n) {
                                 ty->GetMDSpanType()); // named dim is integer
     }
     ModifySymbolType(n.sym->name, nty);
+    if (n.IsOptional()) optional_global_params.insert(n.sym->name);
   }
 
   SetNodeType(n, nty);
@@ -4305,6 +4392,25 @@ bool EarlySemantics::Visit(AST::WhileBlock& n) {
 
 bool EarlySemantics::Visit(AST::IfElseBlock& n) {
   TraceEachVisit(n);
+  if (n.pred && n.pred->HasNote("optional_presence")) {
+    if (in_optional_presence_pred > 0) --in_optional_presence_pred;
+    n.pred->SetType(MakeBooleanType());
+    return true;
+  }
+  {
+    bool negated = false;
+    if (auto id = GetOptionalPresenceId(n.pred, negated)) {
+      auto ty = GetSymbolType(id->name);
+      if (auto sty = dyn_cast<SpannedType>(ty);
+          sty && sty->GetStorage() == Storage::GLOBAL) {
+        Error1(n.pred->LOC(), "if (" + id->name +
+                                  ") is only a presence test for optional "
+                                  "global parameters; '" +
+                                  id->name + "' is not optional.");
+        return true;
+      }
+    }
+  }
   if (auto ref = n.pred->GetReference(); ref) {
     if (auto c = dyn_cast<AST::Call>(ref);
         c && isa<UnknownType>(c->GetType())) {

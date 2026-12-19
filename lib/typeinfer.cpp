@@ -22,6 +22,7 @@ bool IsFutureDataRef(const ptr<AST::Node>& node) {
 
 ValueItem BuildPredicate(TypeInference* ti, const ptr<AST::Node>& n) {
   if (!n) return GetInvalidValueItem();
+  if (n->HasNote("optional_presence")) return GetInvalidValueItem();
 
   if (auto b = dyn_cast<AST::BoolLiteral>(n)) return sbe::bl(b->Val());
   if (auto i = dyn_cast<AST::IntLiteral>(n)) return sbe::nu(i->Val());
@@ -1740,6 +1741,11 @@ bool TypeInference::Visit(AST::WhileBlock& n) {
 bool TypeInference::Visit(AST::IfElseBlock& n) {
   TraceEachVisit(n);
   cur_type.reset(); // no current type to annotate the stmts inside
+  if (n.GetPred() && n.GetPred()->HasNote("optional_presence")) {
+    n.SetIfScopePredicate(sbe::bl(true));
+    n.SetElseScopePredicate(sbe::bl(true));
+    return true;
+  }
   auto pred = BuildPredicate(this, n.GetPred());
   if (IsValidValueItem(pred)) {
     n.SetIfScopePredicate(pred);
