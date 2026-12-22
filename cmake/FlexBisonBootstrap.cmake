@@ -356,9 +356,13 @@ set(BISON_ENV_CMD "")
 
 file(TO_CMAKE_PATH "${_FB_TOOLCHAIN_DIR}" _toolchain_norm)
 file(TO_CMAKE_PATH "${BISON_EXECUTABLE}" _bison_norm)
-string(LENGTH "${_toolchain_norm}" _tc_len)
-string(SUBSTRING "${_bison_norm}" 0 ${_tc_len} _bison_prefix)
-if(_bison_prefix STREQUAL _toolchain_norm)
+# Resolve symlinked checkouts so a bundled bison found through the real path
+# still matches a source tree configured through a symlink (or vice versa).
+get_filename_component(_toolchain_real "${_toolchain_norm}" REALPATH)
+get_filename_component(_bison_real "${_bison_norm}" REALPATH)
+string(LENGTH "${_toolchain_real}" _tc_len)
+string(SUBSTRING "${_bison_real}" 0 ${_tc_len} _bison_prefix)
+if(_bison_prefix STREQUAL _toolchain_real)
   set(IS_LOCAL_BISON TRUE)
   set(_FB_BISON_DATA_DIR_GNU "${_FB_TOOLCHAIN_DIR}/share/bison")
   if(EXISTS "${_FB_BISON_DATA_DIR}")
