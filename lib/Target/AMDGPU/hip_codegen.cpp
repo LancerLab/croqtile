@@ -2131,7 +2131,10 @@ std::string HIPCodeGen::GenOffset(const AST::ptr<AST::ChunkAt>& ca) const {
 
   for (size_t i = 0; i < ca->OpCount(); ++i) {
     const auto& sop = ca->OpAt(i);
-    if (isa<AST::SOP::Reshape>(sop)) continue;
+    if (isa<AST::SOP::Reshape>(sop)) {
+      cur_strd = sop->GetBlockStrides();
+      continue;
+    }
 
     if (isa<AST::SOP::Tiling>(sop) || isa<AST::SOP::TileAt>(sop) ||
         isa<AST::SOP::SubSpan>(sop)) {
@@ -2151,11 +2154,18 @@ std::string HIPCodeGen::GenOffset(const AST::ptr<AST::ChunkAt>& ca) const {
       }
       cur_strd = strd;
     } else if (isa<AST::SOP::View>(sop)) {
-      auto off = sop->GetOffsets()->Opts();
+      // View offsets are coordinates in the current view, so they must use
+      // the strides before the view, not the derived view's strides.
       auto strd = sop->GetBlockStrides();
-      for (size_t dim = 0; dim < off.GetVals().size(); ++dim)
-        offset += off.GetVals()[dim] * strd[dim];
-      cur_strd = sop->GetBlockStrides();
+      if (auto off_mv = sop->GetOffsets()) {
+        auto off = off_mv->Opts();
+        assert(off.GetVals().size() == cur_strd.size());
+        for (size_t dim = 0; dim < off.GetVals().size(); ++dim)
+          offset += off.GetVals()[dim] * cur_strd[dim];
+      }
+      // Advance even for a View without .from() so later offsets use its
+      // layout.
+      cur_strd = strd;
     } else {
       choreo_unreachable("unsupported spanned operation in HIP GenOffset.");
     }

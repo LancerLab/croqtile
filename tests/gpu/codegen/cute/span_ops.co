@@ -263,9 +263,9 @@ __co__ void test_view_stride(f32 [64, 32] a) {
               .chunkat(_, _) => shared;
   }
 }
-// view.from offset = p * 16 * 12 = p * 192  (stride 12, not 32)
+// view.from offset = p * 16 * 32 = p * 512  (parent stride 32, not 12)
 // CHECK-LABEL: __global__{{.*}}test_view_stride
-// CHECK: (float*)a + (blockIdx.x * 192)
+// CHECK: (float*)a + (blockIdx.x * 512)
 
 // ---------------------------------------------------------------------------
 // 17. dma.copy.async with span_as + view.from + chunkat
@@ -528,3 +528,31 @@ __co__ void test_sqz_mid_span_as(f32 [10, 9, 8] a) {
 // span_as(3, 3, 8) => reshape to (3, 3, 8), 72 elements
 // CHECK-LABEL: __global__{{.*}}test_sqz_mid_span_as
 // CHECK: make_shape(cute::Int<3>{}, cute::Int<3>{}, cute::Int<8>{})
+
+// ---------------------------------------------------------------------------
+// 32. Chained view.from uses the previous view's strides for the next origin
+// ---------------------------------------------------------------------------
+__co__ void test_view_from_chain(f32 [64, 32] a) {
+  parallel p by 1 : block {
+    b = a.view(32, 16: 16, 2).from(10, 20)
+         .view(16, 4: 4, 1).from(2, 4);
+  }
+}
+// first origin = 10 * 32 + 20 * 1 = 340
+// second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40
+// total = 380; the second view's strides [4, 1] do not affect its origin.
+// CHECK-LABEL: __global__{{.*}}test_view_from_chain
+// CHECK: auto b = (a + 380);
+
+// ---------------------------------------------------------------------------
+// 33. Offset-less view still advances the parent strides for a later view
+// ---------------------------------------------------------------------------
+__co__ void test_view_without_from_then_view(f32 [64, 32] a) {
+  parallel p by 1 : block {
+    b = a.view(32, 16: 16, 2).view(16, 4: 4, 1).from(2, 4);
+  }
+}
+// first view has no .from(), strides [16, 2].
+// second origin uses [16, 2]: 2 * 16 + 4 * 2 = 40.
+// CHECK-LABEL: __global__{{.*}}test_view_without_from_then_view
+// CHECK: auto b = (a + 40);

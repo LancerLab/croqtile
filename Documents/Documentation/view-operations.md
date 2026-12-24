@@ -92,6 +92,9 @@ The syntax `a.view(extents).from(offsets)`:
 - **`view(16, 8)`** -- window of shape `[16, 8]` with unit strides.
 - **`view(17, 3 : 7, 2)`** -- window of shape `[17, 3]` with explicit strides `[7, 2]`. The `:` separates extent from stride per dimension.
 - **`from(17, 18)`** -- places the window origin at `(17, 18)` in the source.
+  Offsets are coordinates in the source view and are converted with the source
+  view's current strides, independent of any explicit strides declared by the
+  new `view`.
 
 **Stride vs. step:** The strides here are memory-layout strides -- they describe how elements are laid out in the source buffer (i.e., how many elements to skip per step in each dimension). This is a low-level concept distinct from `subspan(...).step(...)`, which describes the spacing between adjacent tiles in a regular tiling.
 

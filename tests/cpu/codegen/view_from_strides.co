@@ -1,0 +1,41 @@
+// RUN: choreo -es -t cc %s -o - | FileCheck %s
+
+// View.from offsets are coordinates in the parent view, so they use the
+// parent's strides rather than the explicit strides declared by the view.
+__co__ void view_from_parent_strides(s32 [64, 32] a) {
+  parallel p by 1 : block {
+    b = a.view(16, 8: 12, 3).from(17, 18);
+  }
+}
+// Offset = 17 * 32 + 18 * 1 = 562.
+// CHECK: auto b = (a.data() + 562);
+
+// A reshape updates the parent strides before the following view.from.
+__co__ void span_as_then_view(s32 [4, 8, 16] a) {
+  parallel p by 1 : block {
+    b = a.span_as([32, 16]).view(16, 16).from(1, 0);
+  }
+}
+// span_as [32, 16] has dense strides [16, 1]; offset = 1 * 16 = 16.
+// CHECK: auto b = (a.data() + 16);
+
+// A second view.from uses the first view's strides for its origin.
+__co__ void view_from_chain(s32 [64, 32] a) {
+  parallel p by 1 : block {
+    b = a.view(32, 16: 16, 2).from(10, 20)
+         .view(16, 4: 4, 1).from(2, 4);
+  }
+}
+// First origin = 10 * 32 + 20 = 340.
+// Second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40.
+// Total = 380; second view strides [4, 1] do not affect its origin.
+// CHECK: auto b = (a.data() + 380);
+
+// An offset-less view still advances the parent strides for the next view.
+__co__ void view_without_from_then_view(s32 [64, 32] a) {
+  parallel p by 1 : block {
+    b = a.view(32, 16: 16, 2).view(16, 4: 4, 1).from(2, 4);
+  }
+}
+// First view strides [16, 2]; second origin = 2 * 16 + 4 * 2 = 40.
+// CHECK: auto b = (a.data() + 40);

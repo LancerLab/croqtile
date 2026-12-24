@@ -609,10 +609,12 @@ const ValueItem CCCodeGen::GenOffset(const AST::ptr<AST::ChunkAt>& ca) const {
   if (ca->NoOperation()) return sbe::nu(0);
 
   sbe::ExprSum offset;
+  auto cur_strd = GetSpannedType(GetSymbolType(ca->RefSymbol()))->GetStrides();
 
   for (size_t i = 0; i < ca->OpCount(); ++i) {
     const auto& sop = ca->OpAt(i);
     if (isa<AST::SOP::Reshape>(sop)) {
+      cur_strd = sop->GetBlockStrides();
       continue;
     } else if (isa<AST::SOP::Tiling>(sop) || isa<AST::SOP::TileAt>(sop) ||
                isa<AST::SOP::SubSpan>(sop)) {
@@ -629,11 +631,20 @@ const ValueItem CCCodeGen::GenOffset(const AST::ptr<AST::ChunkAt>& ca) const {
         else
           offset += idx.GetVals()[ith] * strd[ith] * blk.ValueAt(ith);
       }
+      cur_strd = strd;
     } else if (isa<AST::SOP::View>(sop)) {
-      auto off = sop->GetOffsets()->Opts();
+      // View offsets are coordinates in the current view, so they must use
+      // the strides before the view, not the derived view's strides.
       auto strd = sop->GetBlockStrides();
-      for (size_t ith = 0; ith < off.GetVals().size(); ++ith)
-        offset += off.GetVals()[ith] * strd[ith];
+      if (auto off_mv = sop->GetOffsets()) {
+        auto off = off_mv->Opts();
+        assert(off.GetVals().size() == cur_strd.size());
+        for (size_t ith = 0; ith < off.GetVals().size(); ++ith)
+          offset += off.GetVals()[ith] * cur_strd[ith];
+      }
+      // Advance even for a View without .from() so later offsets use its
+      // layout.
+      cur_strd = strd;
     }
   }
 
