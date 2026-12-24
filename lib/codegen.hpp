@@ -1,6 +1,7 @@
 #ifndef CHOREO_CODEGEN_HPP_
 #define CHOREO_CODEGEN_HPP_
 
+#include <limits>
 #include <mutex>
 #include <set>
 #include <string>
@@ -8,6 +9,7 @@
 
 #include "memcheck.hpp"
 #include "pbtree.hpp"
+#include "spanned_offset.hpp"
 #include "target_utils.hpp"
 #include "valbind.hpp"
 #include "visitor.hpp"
@@ -783,6 +785,19 @@ struct CodeGenerator : public VisitorWithSymTab {
 
 protected:
   CodeGenInfo& cgi;
+
+  // Targets may override to customize spanned view offset lowering.
+  virtual const SpannedOffsetService& GetSpannedOffsetService() const {
+    return DefaultSpannedOffsetService();
+  }
+
+  virtual ValueItem
+  ComputeChunkOffset(const AST::ChunkAt& ca,
+                     size_t end_idx = std::numeric_limits<size_t>::max()) const {
+    auto base = GetSpannedType(GetSymbolType(ca.RefSymbol()));
+    assert(base && "ChunkAt base symbol must have a spanned type.");
+    return GetSpannedOffsetService().Compute(ca, base->GetStrides(), end_idx);
+  }
 
 protected:
   Storage FutureStorage(const std::string& n) const {

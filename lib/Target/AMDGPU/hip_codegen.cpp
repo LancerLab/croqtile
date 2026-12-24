@@ -4,6 +4,7 @@
 #include "context.hpp"
 #include "hip_dma_plan.hpp"
 #include "options.hpp"
+#include "spanned_offset.hpp"
 #include "types.hpp"
 
 #include "choreo_header.inc"
@@ -2125,53 +2126,7 @@ void HIPCodeGen::EmitHipFree() {
 
 std::string HIPCodeGen::GenOffset(const AST::ptr<AST::ChunkAt>& ca) const {
   if (!ca || ca->NoOperation()) return "0";
-
-  sbe::ExprSum offset;
-  auto cur_strd = GetSpannedType(GetSymbolType(ca->RefSymbol()))->GetStrides();
-
-  for (size_t i = 0; i < ca->OpCount(); ++i) {
-    const auto& sop = ca->OpAt(i);
-    if (isa<AST::SOP::Reshape>(sop)) {
-      cur_strd = sop->GetBlockStrides();
-      continue;
-    }
-
-    if (isa<AST::SOP::Tiling>(sop) || isa<AST::SOP::TileAt>(sop) ||
-        isa<AST::SOP::SubSpan>(sop)) {
-      auto idx = sop->GetIndices()->Opts();
-      auto strd = sop->GetBlockStrides();
-      auto blk = sop->GetBlockShape();
-      assert(idx.HasVals());
-      assert(idx.GetVals().size() == strd.size());
-      assert((size_t)blk.Rank() == strd.size());
-
-      bool has_step = isa<AST::SOP::SubSpan>(sop) && sop->GetSteps();
-      for (size_t dim = 0; dim < idx.GetVals().size(); ++dim) {
-        if (has_step)
-          offset += idx.GetVals()[dim] * strd[dim];
-        else
-          offset += idx.GetVals()[dim] * strd[dim] * blk.ValueAt(dim);
-      }
-      cur_strd = strd;
-    } else if (isa<AST::SOP::View>(sop)) {
-      // View offsets are coordinates in the current view, so they must use
-      // the strides before the view, not the derived view's strides.
-      auto strd = sop->GetBlockStrides();
-      if (auto off_mv = sop->GetOffsets()) {
-        auto off = off_mv->Opts();
-        assert(off.GetVals().size() == cur_strd.size());
-        for (size_t dim = 0; dim < off.GetVals().size(); ++dim)
-          offset += off.GetVals()[dim] * cur_strd[dim];
-      }
-      // Advance even for a View without .from() so later offsets use its
-      // layout.
-      cur_strd = strd;
-    } else {
-      choreo_unreachable("unsupported spanned operation in HIP GenOffset.");
-    }
-  }
-
-  return ValueSTR(offset.Get());
+  return ValueSTR(ComputeChunkOffset(*ca));
 }
 
 // ============================================================================

@@ -1,5 +1,6 @@
 #include "cute_codegen.hpp"
 #include "codegen_utils.hpp"
+#include "spanned_offset.hpp"
 #include "sync_plan.hpp"
 
 #include <algorithm>
@@ -1828,58 +1829,7 @@ CuteCodeGen::TileBaseOffset(const ptr<AST::ChunkAt>& ca) const {
 const ValueItem CuteCodeGen::GenOffset(const ptr<AST::ChunkAt>& ca,
                                        size_t end_idx) const {
   if (ca->NoOperation()) return sbe::nu(0);
-
-  end_idx = std::min(end_idx, ca->OpCount());
-
-  sbe::ExprSum offset;
-  auto cur_strd = GetSpannedType(GetSymbolType(ca->RefSymbol()))->GetStrides();
-
-  // assert(ca->OpCount() == 1 &&
-  //        "count of spanned operations in CuTe DMA should be 1.");
-
-  for (size_t i = 0; i < end_idx; ++i) {
-    const auto& sop = ca->OpAt(i);
-    if (isa<AST::SOP::Reshape>(sop)) {
-      cur_strd = sop->GetBlockStrides();
-      continue;
-    } else if (isa<AST::SOP::Tiling>(sop) || isa<AST::SOP::TileAt>(sop) ||
-               isa<AST::SOP::SubSpan>(sop)) {
-      auto idx = sop->GetIndices()->Opts();
-      auto strd = sop->GetBlockStrides();
-      auto blk = sop->GetBlockShape();
-      assert(idx.HasVals());
-      assert(idx.GetVals().size() == strd.size());
-      assert(blk.Rank() == strd.size());
-
-      // When SubSpan has explicit steps, block_strides already incorporate
-      // the step factor (shapeinfer multiplies cur_strd by step values),
-      // so multiplying by block_shape would double-count.
-      bool has_step = isa<AST::SOP::SubSpan>(sop) && sop->GetSteps();
-      for (size_t ith = 0; ith < idx.GetVals().size(); ++ith) {
-        if (has_step)
-          offset += idx.GetVals()[ith] * strd[ith];
-        else
-          offset += idx.GetVals()[ith] * strd[ith] * blk.ValueAt(ith);
-      }
-      cur_strd = strd;
-    } else if (isa<AST::SOP::View>(sop)) {
-      // View offsets are coordinates in the current view, so they must use
-      // the strides before the view, not the derived view's strides.
-      auto strd = sop->GetBlockStrides();
-      if (auto off_mv = sop->GetOffsets()) {
-        auto off = off_mv->Opts();
-        assert(off.GetVals().size() == cur_strd.size());
-        for (size_t ith = 0; ith < off.GetVals().size(); ++ith)
-          offset += off.GetVals()[ith] * cur_strd[ith];
-      }
-      // Advance even for a View without .from() so later offsets use its
-      // layout.
-      cur_strd = strd;
-    } else
-      choreo_unreachable("unsupported spanned operation.");
-  }
-
-  return offset.Get();
+  return ComputeChunkOffset(*ca, end_idx);
 }
 
 const ValueList CuteCodeGen::GenStrides(const ptr<AST::ChunkAt>& ca,
