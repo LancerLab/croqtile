@@ -556,3 +556,27 @@ __co__ void test_view_without_from_then_view(f32 [64, 32] a) {
 // second origin uses [16, 2]: 2 * 16 + 4 * 2 = 40.
 // CHECK-LABEL: __global__{{.*}}test_view_without_from_then_view
 // CHECK: auto b = (a + 40);
+
+__co__ void gpu_rank_3d_to_2d(f32 [2,3,4] a, f32 [6,4] out) {
+  parallel p by 1 : block {
+    shared f32[6,4] s;
+    dma.copy a.view(6,4).from(1,0,0) => s;
+    dma.copy s => out;
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_gpu_rank_3d_to_2d
+// CHECK: auto __shape{{[0-9]+}}_a = cute::make_shape(cute::Int<6>{}, cute::Int<4>{});
+// CHECK: auto __stride{{[0-9]+}}_a = cute::make_stride(cute::Int<4>{}, cute::Int<1>{});
+// CHECK: cute::make_gmem_ptr<float>((float*)a + 12)
+
+__co__ void gpu_rank_2d_to_3d(f32 [6,4] a, f32 [2,3,4] out) {
+  parallel p by 1 : block {
+    shared f32[2,3,4] s;
+    dma.copy a.view(2,3,4).from(0,1) => s;
+    dma.copy s => out;
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_gpu_rank_2d_to_3d
+// CHECK: auto __shape{{[0-9]+}}_a = cute::make_shape(cute::Int<2>{}, cute::Int<3>{}, cute::Int<4>{});
+// CHECK: auto __stride{{[0-9]+}}_a = cute::make_stride(cute::Int<12>{}, cute::Int<4>{}, cute::Int<1>{});
+// CHECK: cute::make_gmem_ptr<float>((float*)a + 1)

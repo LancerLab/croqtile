@@ -43,3 +43,19 @@ __co__ void view_without_from_then_view(s32 [64, 32] a) {
 // First view strides [16, 2]; second origin = 2 * 16 + 4 * 2 = 40.
 // CHECK-LABEL: __global__ void __choreo_device_view_without_from_then_view
 // CHECK: b = ((int*)(a) + 40);
+
+__co__ void rank_3d_to_2d(s32 [2,3,4] a) {
+  parallel p by 1 : block {
+    b = a.view(6,4).from(1,0,0);
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_rank_3d_to_2d
+// CHECK: b = ((int*)(a) + 12);
+
+__co__ void rank_2d_to_3d(s32 [6,4] a) {
+  parallel p by 1 : block {
+    b = a.view(2,3,4).from(0,1);
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_rank_2d_to_3d
+// CHECK: b = ((int*)(a) + 1);

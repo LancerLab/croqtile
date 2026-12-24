@@ -15,3 +15,16 @@ __co__ void foo(f32 [64, 32] a) {
 // CHECK: Future:    ::foo{{(::paraby_[0-9]+)*}}::(anon), Type: sync=>shared f32 mdspan<2> [17, 3] {3, 1}
 // CHECK: Future:    ::foo{{(::paraby_[0-9]+)*}}::(anon), Type: sync=>shared f32 mdspan<2> [8, 4] {4, 1}
 // CHECK: Function:  ::foo, Type: void (*)(f32 mdspan<2> [64, 32] {32, 1})
+
+__co__ void rank_change(f32 [2,3,4] a) {
+  parallel p by 2 {
+    b = a.view(6,4).from(1,0,0);
+    c = a.view(2,2,2 : 8,4,1).from(0,0,0);
+    d = b.view(2,3,4).from(0,0);
+  }
+}
+
+// CHECK: Parameter: ::rank_change::a, Type: f32 mdspan<3> [2, 3, 4] {12, 4, 1}
+// CHECK: Symbol:    ::rank_change{{(::paraby_[0-9]+)*}}::b, Type: global f32 mdspan<2> [6, 4] {4, 1}
+// CHECK: Symbol:    ::rank_change{{(::paraby_[0-9]+)*}}::c, Type: global f32 mdspan<3> [2, 2, 2] {8, 4, 1}
+// CHECK: Symbol:    ::rank_change{{(::paraby_[0-9]+)*}}::d, Type: global f32 mdspan<3> [2, 3, 4] {12, 4, 1}

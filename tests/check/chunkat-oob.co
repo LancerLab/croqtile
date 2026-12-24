@@ -16,3 +16,21 @@ __co__ void foo(s32 [77, 320] data, int i) {
 // CHECK: error: index out of bounds for dimension 1 (5 >= 1).
 // CHECK: error: offset out of bounds for dimension 0 (101 >= 14).
 // CHECK: error: offset out of bounds for dimension 1 (7 >= 4).
+
+// A non-contiguous source view cannot silently drop its pitches when the
+// output rank changes; explicit output strides are required.
+__co__ void non_contiguous_rank_change(f32 [4,16] a) {
+  parallel p by 1 : block {
+    w = a.view(2,4 : 16,2).from(1,1);
+    b = w.view(8).from(0,0);
+  }
+}
+
+// CHECK: error: rank-changing view requires explicit strides when the source view is not contiguous
+
+__co__ void stride_count_mismatch(f32 [2,3,4] a) {
+  parallel p by 1 : block {
+    b = a.view(6,4 : 4).from(0,0,0);
+  }
+}
+// CHECK: error: view shape rank (2) must be consistent with stride count (1).

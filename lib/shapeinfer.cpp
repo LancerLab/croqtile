@@ -1674,6 +1674,16 @@ bool ShapeInference::Visit(AST::ChunkAt& n) {
       if (strd) strd_vns = vn.Flatten(GetValNo(*strd));
       if (off) off_vns = vn.Flatten(GetValNo(*off));
 
+      if (strd && StaticFail(sbs_vns.size() != strd_vns.size())) {
+        Error1(strd->LOC(), "view shape rank (" +
+                                std::to_string(sbs_vns.size()) +
+                                ") must be consistent with stride count (" +
+                                std::to_string(strd_vns.size()) + ").");
+        // Keep the IR analyzable for the rest of the pass; the recorded
+        // error prevents code generation from running.
+        strd = nullptr;
+      }
+
       if (off) {
         if (StaticFail(cur_vns.size() != off_vns.size())) {
           Error1(op->LOC(),
@@ -1693,6 +1703,7 @@ bool ShapeInference::Visit(AST::ChunkAt& n) {
       }
 
       // View replaces the current shape entirely (rank can change)
+      auto prev_vns = cur_vns;
       auto prev_strd = cur_strd;
       cur_vns = sbs_vns;
       auto bshape = GenShape(vn.MakePluralSign(cur_vns));
@@ -1700,10 +1711,34 @@ bool ShapeInference::Visit(AST::ChunkAt& n) {
         cur_strd.clear();
         for (auto stride_vn : strd_vns)
           cur_strd.push_back(vn.GenValueItemFromValueNumber(stride_vn));
-      } else if (prev_strd.size() == cur_vns.size())
+      } else if (prev_strd.size() == cur_vns.size()) {
         cur_strd = prev_strd;
-      else
+      } else {
+        // A rank-changing view with omitted strides defaults to dense
+        // row-major output. That is only a reinterpretation of the source
+        // layout when the source view is contiguous; otherwise the implicit
+        // default would silently drop the source pitches.
+        bool contiguous = prev_strd.size() == prev_vns.size();
+        if (contiguous) {
+          ValueItem expected = sbe::nu(1);
+          for (size_t i = prev_vns.size(); i-- > 0;) {
+            auto extent = vn.GenValueItemFromValueNumber(prev_vns[i]);
+            if (sbe::ceq(extent, sbe::nu(1))) continue;
+            if (!sbe::ceq(prev_strd[i], expected)) {
+              contiguous = false;
+              break;
+            }
+            expected = expected * extent;
+          }
+        }
+        if (!contiguous) {
+          Error1(op->LOC(),
+                 "rank-changing view requires explicit strides when the "
+                 "source view is not contiguous; specify "
+                 ".view(shape : strides).");
+        }
         cur_strd = bshape.GenDenseStrides();
+      }
       op->SetBlockShape(bshape);
       op->SetBlockStrides(cur_strd);
 

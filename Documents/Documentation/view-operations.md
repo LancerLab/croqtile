@@ -96,6 +96,13 @@ The syntax `a.view(extents).from(offsets)`:
   view's current strides, independent of any explicit strides declared by the
   new `view`.
 
+`view` may change rank, for example `3D -> 2D` or `2D -> 3D`. The
+`.from(...)` offsets remain coordinates in the source view and therefore keep
+the source rank. When `view` changes rank and omits strides, the new shape
+uses dense row-major strides; this default is only allowed when the source
+view is contiguous. If the source view is not contiguous, specify the output
+strides explicitly with `.view(shape : strides)`.
+
 **Stride vs. step:** The strides here are memory-layout strides -- they describe how elements are laid out in the source buffer (i.e., how many elements to skip per step in each dimension). This is a low-level concept distinct from `subspan(...).step(...)`, which describes the spacing between adjacent tiles in a regular tiling.
 
 **`span_as` limitation:** `span_as` should only be applied to contiguous layout. When a DMA operand has a non-contiguous `span_as`, the compiler emits a warning only rather than rejecting it; such use remains unsupported and its layout must not be relied on.

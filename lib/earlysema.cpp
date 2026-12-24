@@ -3054,6 +3054,15 @@ bool EarlySemantics::Visit(AST::ChunkAt& n) {
                              PSTR(ty) + ").");
       SetNodeType(*v, ty);
     }
+    if (auto vw = dyn_cast<AST::SOP::View>(op)) {
+      size_t v_count = 0;
+      for (auto v : vw->GetSubSpan()->AllValues()) {
+        auto ty = NodeType(*v);
+        if (IsValidRank(ty->Dims()) && IsValidRank(v_count))
+          v_count += ty->Dims();
+      }
+      if (IsValidRank(v_count)) rank = v_count;
+    }
   }
 
   SetNodeType(
