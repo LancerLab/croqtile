@@ -31,8 +31,10 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/OperationSupport.h"
@@ -60,7 +62,8 @@ struct ConvertToGPUPass : public mlir::OperationPass<mlir::ModuleOp>,
   }
   void getDependentDialects(mlir::DialectRegistry& registry) const override {
     registry.insert<mgpu::GPUDialect, memref::MemRefDialect,
-                    arith::ArithDialect, scf::SCFDialect, LLVM::LLVMDialect>();
+                    arith::ArithDialect, scf::SCFDialect, LLVM::LLVMDialect,
+                    math::MathDialect, vector::VectorDialect>();
   }
 
   void runOnOperation() override {
@@ -189,6 +192,8 @@ struct ConvertToGPUPass : public mlir::OperationPass<mlir::ModuleOp>,
     // Compute warps per block, including GROUP-level parallelism.
     int64_t groupWarps = 0;
     bool hasThreadLevel = false;
+    bool hasAllocatedThread = false;
+    int64_t allocatedThreadWidth = 0;
     LaunchDims baseDims = collectLaunchDims(kernel);
     kernelBody.walk([&](ParallelOp par) {
       auto lvl = par.getLevel();
@@ -199,8 +204,16 @@ struct ConvertToGPUPass : public mlir::OperationPass<mlir::ModuleOp>,
         groupWarps = nWarps;
       } else if (lvl == ParallelLevel::THREAD) {
         hasThreadLevel = true;
+        if (auto alloc = par->getAttrOfType<IntegerAttr>("coir.allocated");
+            alloc && alloc.getInt() > 0 && par.getBounds().size() == 1) {
+          allocatedThreadWidth = alloc.getInt();
+          hasAllocatedThread = true;
+        }
       }
     });
+    if (hasAllocatedThread) {
+      baseDims.blockDims = {allocatedThreadWidth, 1, 1};
+    }
     if (groupWarps > 0 && hasThreadLevel) {
       int64_t tpg = 1;
       for (auto d : baseDims.blockDims) tpg *= d;
@@ -250,6 +263,13 @@ struct ConvertToGPUPass : public mlir::OperationPass<mlir::ModuleOp>,
         convertGroupParallel(builder, loc, par, ctx);
         return true;
       }
+      if (par.getLevel() == ParallelLevel::THREAD) {
+        convertThreadParallel(builder, loc, par, ctx);
+        return true;
+      }
+    }
+    if (auto call = dyn_cast<coir::CallOp>(op)) {
+      if (convertCall(builder, loc, call, ctx.mapping)) return true;
     }
     if (auto barrier = dyn_cast<BarrierOp>(op)) {
       if (isCooperative_ && barrier.getScope() == ParallelLevel::BLOCK)
@@ -876,12 +896,14 @@ private:
     if (body.empty()) return;
     auto args = body.getArguments();
     auto bounds = par.getBounds();
-    int warpScale = (par.getLevel() == ParallelLevel::GROUPx4) ? 4 : 1;
+    int64_t warpSize = (par.getLevel() == ParallelLevel::GROUPx4) ? 128 : 32;
+    if (auto alloc = par->getAttrOfType<IntegerAttr>("coir.allocated");
+        alloc && alloc.getInt() > 0)
+      warpSize = alloc.getInt();
 
     Value tidX = builder.create<mgpu::ThreadIdOp>(loc, builder.getIndexType(),
                                                   mgpu::Dimension::x);
-    Value warpSizeVal =
-        builder.create<arith::ConstantIndexOp>(loc, 32 * warpScale);
+    Value warpSizeVal = builder.create<arith::ConstantIndexOp>(loc, warpSize);
     Value warpId = builder.create<arith::DivUIOp>(loc, tidX, warpSizeVal);
 
     if (args.size() == 1) {
@@ -898,6 +920,260 @@ private:
 
     for (auto& op : body.front().getOperations())
       convertOp(builder, loc, op, ctx);
+  }
+
+  void convertThreadParallel(OpBuilder& builder, Location loc, ParallelOp par,
+                             KernelConvertCtx& ctx) {
+    auto& body = par.getBody();
+    if (body.empty()) return;
+    auto bounds = par.getBounds();
+    auto args = body.getArguments();
+
+    int64_t laneMask = 0;
+    if (auto alloc = par->getAttrOfType<IntegerAttr>("coir.allocated");
+        alloc && alloc.getInt() > 0) {
+      laneMask = alloc.getInt();
+    } else {
+      ParallelOp parent = nullptr;
+      for (auto* parentOp = par->getParentOp(); parentOp;
+           parentOp = parentOp->getParentOp()) {
+        if (auto p = dyn_cast<ParallelOp>(parentOp)) {
+          parent = p;
+          break;
+        }
+      }
+      if (parent) {
+        auto enforced = parent->getAttrOfType<BoolAttr>("coir.enforced");
+        if (enforced && enforced.getValue()) {
+          if (parent.getLevel() == ParallelLevel::GROUP)
+            laneMask = 32;
+          else if (parent.getLevel() == ParallelLevel::GROUPx4)
+            laneMask = 128;
+        }
+      }
+    }
+
+    Value tidX = builder.create<mgpu::ThreadIdOp>(loc, builder.getIndexType(),
+                                                  mgpu::Dimension::x);
+    Value laneId = tidX;
+    if (laneMask > 0) {
+      Value maskVal = builder.create<arith::ConstantIndexOp>(loc, laneMask);
+      laneId = builder.create<arith::RemUIOp>(loc, tidX, maskVal);
+    }
+
+    if (args.size() == 1) {
+      ctx.mapping.map(args[0], laneId);
+    } else if (laneMask > 0) {
+      Value remaining = laneId;
+      for (int i = (int)args.size() - 1; i >= 0; --i) {
+        int64_t boundVal =
+            (i < (int)bounds.size() && bounds[i] > 0) ? bounds[i] : 1;
+        Value bound = builder.create<arith::ConstantIndexOp>(loc, boundVal);
+        Value dimIdx = builder.create<arith::RemUIOp>(loc, remaining, bound);
+        ctx.mapping.map(args[i], dimIdx);
+        remaining = builder.create<arith::DivUIOp>(loc, remaining, bound);
+      }
+    } else {
+      for (unsigned i = 0; i < args.size() && i < 3; ++i) {
+        Value id = i == 0
+                       ? tidX
+                       : builder.create<mgpu::ThreadIdOp>(loc, dimFromIndex(i));
+        ctx.mapping.map(args[i], id);
+      }
+    }
+
+    int64_t active = 1;
+    for (auto b : bounds) active *= (b > 0 ? b : 1);
+    bool needGuard = laneMask > 0 && active > 0 && active < laneMask;
+    if (!needGuard) {
+      for (auto& op : body.front().getOperations())
+        convertOp(builder, loc, op, ctx);
+      return;
+    }
+
+    Value activeVal = builder.create<arith::ConstantIndexOp>(loc, active);
+    Value cond = builder.create<arith::CmpIOp>(loc, arith::CmpIPredicate::slt,
+                                               laneId, activeVal);
+    auto ifOp = builder.create<scf::IfOp>(loc, TypeRange{}, cond, false);
+    {
+      OpBuilder::InsertionGuard guard(builder);
+      Block* thenBlock = ifOp.thenBlock();
+      if (thenBlock->mightHaveTerminator()) thenBlock->getTerminator()->erase();
+      builder.setInsertionPointToEnd(thenBlock);
+      for (auto& op : body.front().getOperations())
+        convertOp(builder, loc, op, ctx);
+      builder.create<scf::YieldOp>(loc);
+    }
+  }
+
+  Value AdaptCallOperand(OpBuilder& builder, Location loc, Value v,
+                         Type targetTy, bool targetUnsigned) {
+    if (v.getType() == targetTy) return v;
+    auto CastScalar = [&](Value s, Type to) -> Value {
+      if (s.getType() == to) return s;
+      if (isa<IndexType>(s.getType())) {
+        if (isa<IntegerType>(to))
+          return builder.create<arith::IndexCastOp>(loc, to, s);
+        if (isa<FloatType>(to)) {
+          auto i32 =
+              builder.create<arith::IndexCastOp>(loc, builder.getI32Type(), s);
+          return builder.create<arith::SIToFPOp>(loc, to, i32);
+        }
+        return s;
+      }
+      if (isa<FloatType>(to) && isa<FloatType>(s.getType())) {
+        unsigned fromBits = mlir::cast<FloatType>(s.getType()).getWidth();
+        unsigned toBits = mlir::cast<FloatType>(to).getWidth();
+        if (toBits > fromBits) return builder.create<arith::ExtFOp>(loc, to, s);
+        if (toBits < fromBits)
+          return builder.create<arith::TruncFOp>(loc, to, s);
+        return s;
+      }
+      if (isa<FloatType>(to) && isa<IntegerType>(s.getType())) {
+        if (targetUnsigned) return builder.create<arith::UIToFPOp>(loc, to, s);
+        return builder.create<arith::SIToFPOp>(loc, to, s);
+      }
+      if (isa<IntegerType>(to) && isa<FloatType>(s.getType())) {
+        if (targetUnsigned) return builder.create<arith::FPToUIOp>(loc, to, s);
+        return builder.create<arith::FPToSIOp>(loc, to, s);
+      }
+      if (isa<IntegerType>(to) && isa<IntegerType>(s.getType())) {
+        unsigned fromBits = mlir::cast<IntegerType>(s.getType()).getWidth();
+        unsigned toBits = mlir::cast<IntegerType>(to).getWidth();
+        if (toBits > fromBits) {
+          if (targetUnsigned) return builder.create<arith::ExtUIOp>(loc, to, s);
+          return builder.create<arith::ExtSIOp>(loc, to, s);
+        }
+        if (toBits < fromBits)
+          return builder.create<arith::TruncIOp>(loc, to, s);
+        return s;
+      }
+      return s;
+    };
+    if (auto vecTy = dyn_cast<VectorType>(targetTy)) {
+      if (auto srcVec = dyn_cast<VectorType>(v.getType())) {
+        if (srcVec.getNumElements() != vecTy.getNumElements()) return v;
+        auto fromElem = srcVec.getElementType();
+        auto toElem = vecTy.getElementType();
+        if (fromElem == toElem) return v;
+        if (isa<FloatType>(toElem) && isa<FloatType>(fromElem)) {
+          unsigned fromBits = mlir::cast<FloatType>(fromElem).getWidth();
+          unsigned toBits = mlir::cast<FloatType>(toElem).getWidth();
+          if (toBits > fromBits)
+            return builder.create<arith::ExtFOp>(loc, vecTy, v);
+          if (toBits < fromBits)
+            return builder.create<arith::TruncFOp>(loc, vecTy, v);
+          return v;
+        }
+        if (isa<FloatType>(toElem) && isa<IntegerType>(fromElem)) {
+          if (targetUnsigned)
+            return builder.create<arith::UIToFPOp>(loc, vecTy, v);
+          return builder.create<arith::SIToFPOp>(loc, vecTy, v);
+        }
+        if (isa<IntegerType>(toElem) && isa<FloatType>(fromElem)) {
+          if (targetUnsigned)
+            return builder.create<arith::FPToUIOp>(loc, vecTy, v);
+          return builder.create<arith::FPToSIOp>(loc, vecTy, v);
+        }
+        if (isa<IntegerType>(toElem) && isa<IntegerType>(fromElem)) {
+          unsigned fromBits = mlir::cast<IntegerType>(fromElem).getWidth();
+          unsigned toBits = mlir::cast<IntegerType>(toElem).getWidth();
+          if (toBits > fromBits) {
+            if (targetUnsigned)
+              return builder.create<arith::ExtUIOp>(loc, vecTy, v);
+            return builder.create<arith::ExtSIOp>(loc, vecTy, v);
+          }
+          if (toBits < fromBits)
+            return builder.create<arith::TruncIOp>(loc, vecTy, v);
+          return v;
+        }
+        return v;
+      }
+      Value scalar = CastScalar(v, vecTy.getElementType());
+      SmallVector<Value> elems(vecTy.getNumElements(), scalar);
+      return builder.create<vector::FromElementsOp>(loc, vecTy, elems);
+    }
+    return CastScalar(v, targetTy);
+  }
+
+  bool convertCall(OpBuilder& builder, Location loc, coir::CallOp call,
+                   IRMapping& mapping) {
+    auto callee = call.getCallee();
+    auto isBif = call.getIsBif();
+    if (!isBif.has_value() || !isBif.value()) return false;
+    auto operands = call.getOperands_();
+    if (operands.empty()) return false;
+
+    Type resultTy = call.getResult() ? call.getResult().getType()
+                                     : mapping.lookup(operands[0]).getType();
+    bool unsignedMinMax = false;
+    if (auto attr = call->getAttrOfType<BoolAttr>("coir.unsigned"))
+      unsignedMinMax = attr.getValue();
+
+    SmallVector<Value> args;
+    args.reserve(operands.size());
+    for (auto operand : operands) {
+      Value mapped = mapping.lookup(operand);
+      args.push_back(
+          AdaptCallOperand(builder, loc, mapped, resultTy, unsignedMinMax));
+    }
+    auto ElemTy = [](Type t) -> Type {
+      if (auto vt = dyn_cast<VectorType>(t)) return vt.getElementType();
+      return t;
+    };
+
+    Value result;
+    if (callee == "__sqrt") {
+      result = builder.create<math::SqrtOp>(loc, resultTy, args[0]).getResult();
+    } else if (callee == "__rsqrt") {
+      result =
+          builder.create<math::RsqrtOp>(loc, resultTy, args[0]).getResult();
+    } else if (callee == "__exp2f") {
+      result = builder.create<math::Exp2Op>(loc, resultTy, args[0]).getResult();
+    } else if (callee == "__fabs") {
+      result = builder.create<math::AbsFOp>(loc, resultTy, args[0]).getResult();
+    } else if (callee == "__fmaf") {
+      if (args.size() < 3) return false;
+      result =
+          builder.create<math::FmaOp>(loc, resultTy, args[0], args[1], args[2])
+              .getResult();
+    } else if (callee == "__min" || callee == "__max") {
+      if (args.size() < 2) return false;
+      bool isMin = callee == "__min";
+      bool isFloat = isa<FloatType>(ElemTy(resultTy));
+      if (isFloat) {
+        if (isMin)
+          result =
+              builder.create<arith::MinNumFOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+        else
+          result =
+              builder.create<arith::MaxNumFOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+      } else if (unsignedMinMax) {
+        if (isMin)
+          result =
+              builder.create<arith::MinUIOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+        else
+          result =
+              builder.create<arith::MaxUIOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+      } else {
+        if (isMin)
+          result =
+              builder.create<arith::MinSIOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+        else
+          result =
+              builder.create<arith::MaxSIOp>(loc, resultTy, args[0], args[1])
+                  .getResult();
+      }
+    } else {
+      return false;
+    }
+    if (call.getResult()) mapping.map(call.getResult(), result);
+    return true;
   }
 
   void convertTensorTile(OpBuilder& builder, Location loc, TensorTileOp tileOp,

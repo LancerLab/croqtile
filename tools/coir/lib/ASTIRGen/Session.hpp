@@ -7,8 +7,10 @@
 #include "Dialect/CoIR/CoIRTypes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -39,11 +41,15 @@ public:
 private:
   IRSession() {
     registry.insert<mlir::func::FuncDialect>();
+    registry.insert<mlir::math::MathDialect>();
+    registry.insert<mlir::vector::VectorDialect>();
     ctx = std::make_unique<mlir::MLIRContext>(registry);
     ctx->loadDialect<mlir::func::FuncDialect>();
     ctx->loadDialect<mlir::memref::MemRefDialect>();
     ctx->loadDialect<mlir::scf::SCFDialect>();
     ctx->loadDialect<mlir::arith::ArithDialect>();
+    ctx->loadDialect<mlir::math::MathDialect>();
+    ctx->loadDialect<mlir::vector::VectorDialect>();
     ctx->loadDialect<coir::CoIRDialect>();
 
     ResetModule();

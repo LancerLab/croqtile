@@ -21,6 +21,8 @@ target_link_libraries(MLIRCoIRCodeGenGPU PUBLIC
   MLIRGPUDialect
   MLIRSCFDialect
   MLIRMemRefDialect
+  MLIRMathDialect
+  MLIRVectorDialect
 
   # GPU->NVVM->LLVM lowering chain
   MLIRLLVMDialect
@@ -33,10 +35,13 @@ target_link_libraries(MLIRCoIRCodeGenGPU PUBLIC
   MLIRGPUToGPURuntimeTransforms
   MLIRGPUTransforms
   MLIRIndexToLLVM
+  MLIRMathToLLVM
   MLIRMemRefToLLVM
   MLIRNVVMToLLVM
   MLIRSCFToControlFlow
   MLIRReconcileUnrealizedCasts
+  MLIRVectorToLLVM
+  MLIRVectorToLLVMPass
 
   # MLIR -> LLVM IR translation
   MLIRTargetLLVMIRExport

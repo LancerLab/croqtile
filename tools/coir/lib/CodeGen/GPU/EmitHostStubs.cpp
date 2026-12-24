@@ -104,6 +104,8 @@ std::vector<KernelInfo> collectKernels(ModuleOp module) {
 
     int64_t groupWarps = 0;
     bool hasThreadLevel = false;
+    bool hasAllocatedThread = false;
+    int64_t allocatedThreadWidth = 0;
     kop.getBody().walk([&](coir::ParallelOp par) {
       auto bounds = par.getBounds();
       auto lvl = par.getLevel();
@@ -116,6 +118,11 @@ std::vector<KernelInfo> collectKernels(ModuleOp module) {
         hasThreadLevel = true;
         for (unsigned i = 0; i < bounds.size() && i < 3; ++i)
           ki.blockDims[i] = bounds[i];
+        if (auto alloc = par->getAttrOfType<IntegerAttr>("coir.allocated");
+            alloc && alloc.getInt() > 0 && bounds.size() == 1) {
+          allocatedThreadWidth = alloc.getInt();
+          hasAllocatedThread = true;
+        }
       } else if (lvl == coir::ParallelLevel::GROUP ||
                  lvl == coir::ParallelLevel::GROUPx4) {
         int64_t nWarps = 1;
@@ -124,6 +131,11 @@ std::vector<KernelInfo> collectKernels(ModuleOp module) {
         groupWarps = nWarps;
       }
     });
+    if (hasAllocatedThread) {
+      ki.blockDims[0] = allocatedThreadWidth;
+      ki.blockDims[1] = 1;
+      ki.blockDims[2] = 1;
+    }
     if (groupWarps > 0 && hasThreadLevel) {
       int64_t tpg = 1;
       for (int i = 0; i < 3; ++i) tpg *= ki.blockDims[i];

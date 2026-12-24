@@ -6,6 +6,7 @@
 #include "dmaconf.hpp"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "symbexpr.hpp"
 #include "symvals.hpp"
 #include "llvm/ADT/StringSet.h"
@@ -386,6 +387,411 @@ mlir::Type ASTCoIRGen::LowerBaseType(BaseType bt) {
   case BaseType::BOOL: return mlir::IntegerType::get(&ctx, 1);
   case BaseType::STREAM: return mlir::IndexType::get(&ctx);
   default: return mlir::Float32Type::get(&ctx);
+  }
+}
+
+namespace {
+
+mlir::Type GetScalarMLIRType(mlir::Type ty) {
+  if (auto vt = mlir::dyn_cast<mlir::VectorType>(ty))
+    return vt.getElementType();
+  return ty;
+}
+
+bool IsFloatMLIRType(mlir::Type ty) {
+  return mlir::isa<mlir::FloatType>(GetScalarMLIRType(ty));
+}
+
+bool IsIntMLIRType(mlir::Type ty) {
+  return mlir::isa<mlir::IntegerType>(GetScalarMLIRType(ty)) ||
+         mlir::isa<mlir::IndexType>(GetScalarMLIRType(ty));
+}
+
+} // namespace
+
+mlir::VectorType ASTCoIRGen::ToMLIRVectorType(const Choreo::VectorType& vty) {
+  return mlir::VectorType::get({static_cast<int64_t>(vty.ElemCount())},
+                               LowerBaseType(vty.ElemType()));
+}
+
+mlir::Value ASTCoIRGen::CastNumericValue(mlir::Location loc, mlir::Value value,
+                                         BaseType fromBT, BaseType toBT) {
+  if (!value) return nullptr;
+  if (fromBT == toBT) return value;
+
+  auto& ctx = IRContext();
+  mlir::Type targetElem = LowerBaseType(toBT);
+  mlir::Type targetTy = targetElem;
+  if (auto vt = mlir::dyn_cast<mlir::VectorType>(value.getType()))
+    targetTy = mlir::VectorType::get({vt.getNumElements()}, targetElem);
+  if (value.getType() == targetTy) return value;
+
+  if (mlir::isa<mlir::IndexType>(value.getType())) {
+    if (mlir::isa<mlir::IntegerType>(targetElem))
+      return builder.create<mlir::arith::IndexCastOp>(loc, targetTy, value);
+    if (mlir::isa<mlir::FloatType>(targetElem)) {
+      auto i32Ty = mlir::IntegerType::get(&ctx, 32);
+      auto asInt = builder.create<mlir::arith::IndexCastOp>(loc, i32Ty, value);
+      return builder.create<mlir::arith::SIToFPOp>(loc, targetTy, asInt);
+    }
+    return value;
+  }
+
+  bool fromFloat = IsFloatType(fromBT);
+  bool toFloat = IsFloatType(toBT);
+  bool fromInt = IsIntegerType(fromBT) || fromBT == BaseType::BOOL;
+  bool toInt = IsIntegerType(toBT) || toBT == BaseType::BOOL;
+  bool fromSigned = fromInt && fromBT != BaseType::BOOL && IsSignedType(fromBT);
+  bool toSigned = toInt && toBT != BaseType::BOOL && IsSignedType(toBT);
+
+  auto GetBits = [](mlir::Type ty) -> unsigned {
+    ty = GetScalarMLIRType(ty);
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(ty)) return it.getWidth();
+    if (auto ft = mlir::dyn_cast<mlir::FloatType>(ty)) return ft.getWidth();
+    return 0;
+  };
+
+  if (fromFloat && toFloat) {
+    unsigned fromBits = GetBits(value.getType());
+    unsigned toBits = GetBits(targetTy);
+    if (toBits > fromBits)
+      return builder.create<mlir::arith::ExtFOp>(loc, targetTy, value);
+    if (toBits < fromBits)
+      return builder.create<mlir::arith::TruncFOp>(loc, targetTy, value);
+    return value;
+  }
+  if (fromInt && toFloat) {
+    if (fromSigned)
+      return builder.create<mlir::arith::SIToFPOp>(loc, targetTy, value);
+    return builder.create<mlir::arith::UIToFPOp>(loc, targetTy, value);
+  }
+  if (fromFloat && toInt) {
+    if (toSigned)
+      return builder.create<mlir::arith::FPToSIOp>(loc, targetTy, value);
+    return builder.create<mlir::arith::FPToUIOp>(loc, targetTy, value);
+  }
+  if (fromInt && toInt) {
+    unsigned fromBits = GetBits(value.getType());
+    unsigned toBits = GetBits(targetTy);
+    if (toBits > fromBits) {
+      if (fromSigned)
+        return builder.create<mlir::arith::ExtSIOp>(loc, targetTy, value);
+      return builder.create<mlir::arith::ExtUIOp>(loc, targetTy, value);
+    }
+    if (toBits < fromBits)
+      return builder.create<mlir::arith::TruncIOp>(loc, targetTy, value);
+    return value;
+  }
+  return value;
+}
+
+mlir::Value ASTCoIRGen::BroadcastToVector(mlir::Location loc, mlir::Value value,
+                                          mlir::VectorType vecTy) {
+  if (!value) return nullptr;
+  if (value.getType() == vecTy) return value;
+  if (mlir::isa<mlir::VectorType>(value.getType())) return value;
+  if (value.getType() != vecTy.getElementType()) {
+    auto elemTy = vecTy.getElementType();
+    if (mlir::isa<mlir::IndexType>(value.getType()) &&
+        mlir::isa<mlir::IntegerType>(elemTy))
+      value = builder.create<mlir::arith::IndexCastOp>(loc, elemTy, value);
+    else if (IsIntMLIRType(value.getType()) &&
+             mlir::isa<mlir::IntegerType>(elemTy)) {
+      unsigned fromBits =
+          mlir::cast<mlir::IntegerType>(GetScalarMLIRType(value.getType()))
+              .getWidth();
+      unsigned toBits = mlir::cast<mlir::IntegerType>(elemTy).getWidth();
+      if (toBits > fromBits)
+        value = builder.create<mlir::arith::ExtSIOp>(loc, elemTy, value);
+      else if (toBits < fromBits)
+        value = builder.create<mlir::arith::TruncIOp>(loc, elemTy, value);
+    }
+  }
+  llvm::SmallVector<mlir::Value> elements(vecTy.getNumElements(), value);
+  return builder.create<mlir::vector::FromElementsOp>(loc, vecTy, elements);
+}
+
+mlir::Value ASTCoIRGen::MaterializeVectorOperand(mlir::Location loc,
+                                                 mlir::Value value,
+                                                 mlir::VectorType vecTy) {
+  if (!value) return nullptr;
+  if (value.getType() == vecTy) return value;
+  if (mlir::isa<mlir::VectorType>(value.getType())) {
+    auto vt = mlir::cast<mlir::VectorType>(value.getType());
+    if (vt.getNumElements() != vecTy.getNumElements()) return value;
+    auto fromElem = vt.getElementType();
+    auto toElem = vecTy.getElementType();
+    if (fromElem == toElem) return value;
+    if (mlir::isa<mlir::IntegerType>(fromElem) &&
+        mlir::isa<mlir::IntegerType>(toElem)) {
+      unsigned fromBits = mlir::cast<mlir::IntegerType>(fromElem).getWidth();
+      unsigned toBits = mlir::cast<mlir::IntegerType>(toElem).getWidth();
+      if (toBits > fromBits)
+        return builder.create<mlir::arith::ExtSIOp>(loc, vecTy, value);
+      if (toBits < fromBits)
+        return builder.create<mlir::arith::TruncIOp>(loc, vecTy, value);
+      return value;
+    }
+    if (mlir::isa<mlir::FloatType>(fromElem) &&
+        mlir::isa<mlir::FloatType>(toElem)) {
+      unsigned fromBits = mlir::cast<mlir::FloatType>(fromElem).getWidth();
+      unsigned toBits = mlir::cast<mlir::FloatType>(toElem).getWidth();
+      if (toBits > fromBits)
+        return builder.create<mlir::arith::ExtFOp>(loc, vecTy, value);
+      if (toBits < fromBits)
+        return builder.create<mlir::arith::TruncFOp>(loc, vecTy, value);
+      return value;
+    }
+    if (mlir::isa<mlir::IntegerType>(fromElem) &&
+        mlir::isa<mlir::FloatType>(toElem))
+      return builder.create<mlir::arith::SIToFPOp>(loc, vecTy, value);
+    if (mlir::isa<mlir::FloatType>(fromElem) &&
+        mlir::isa<mlir::IntegerType>(toElem))
+      return builder.create<mlir::arith::FPToSIOp>(loc, vecTy, value);
+    return value;
+  }
+  return BroadcastToVector(loc, value, vecTy);
+}
+
+bool ASTCoIRGen::Visit(AST::VectorIndex& n) {
+  if (!CoIRSupportsExplicitVectors()) {
+    Error1(n.LOC(), "explicit vector syntax is not supported by the CoIR "
+                    "pipeline yet.");
+    return false;
+  }
+  return true;
+}
+
+bool ASTCoIRGen::Visit(AST::VectorMemory& n) {
+  if (!CoIRSupportsExplicitVectors()) {
+    Error1(n.LOC(), "explicit vector syntax is not supported by the CoIR "
+                    "pipeline yet.");
+    return false;
+  }
+  if (n.IsStore()) EmitVectorStore(n);
+  return true;
+}
+
+mlir::Value ASTCoIRGen::EmitVectorIndex(AST::VectorIndex& vi) {
+  auto loc = Loc(vi);
+  auto chTy = dyn_cast<Choreo::VectorType>(NodeType(vi));
+  if (!chTy) return nullptr;
+  auto vecTy = ToMLIRVectorType(*chTy);
+  auto elemTy = vecTy.getElementType();
+  int64_t lanes = vecTy.getNumElements();
+
+  auto makeConst = [&](int64_t v) -> mlir::Value {
+    if (auto ft = mlir::dyn_cast<mlir::FloatType>(elemTy))
+      return COIR_CONSTANT_FLOAT(builder, loc,
+                                 llvm::APFloat(static_cast<float>(v)), ft);
+    return COIR_CONSTANT_INT(builder, loc, v, elemTy);
+  };
+  auto adapt = [&](AST::Node& node, mlir::Value value) -> mlir::Value {
+    if (!value) return nullptr;
+    auto nty = NodeType(node);
+    if (!nty) return value;
+    BaseType fromBT = ScalarOrVectorElementType(nty);
+    return CastNumericValue(loc, value, fromBT, chTy->ElemType());
+  };
+
+  if (vi.IsSplat()) {
+    mlir::Value start = vi.Start() ? EmitExpr(*vi.Start()) : makeConst(0);
+    if (!start) return nullptr;
+    if (vi.Start()) start = adapt(*vi.Start(), start);
+    if (!start) return nullptr;
+    if (start.getType() != elemTy)
+      start = CastNumericValue(loc, start, BaseType::S32, chTy->ElemType());
+    return BroadcastToVector(loc, start, vecTy);
+  }
+
+  mlir::Value start = vi.Start() ? EmitExpr(*vi.Start()) : makeConst(0);
+  mlir::Value stride = vi.Stride() ? EmitExpr(*vi.Stride()) : makeConst(1);
+  if (!start || !stride) return nullptr;
+  if (vi.Start()) start = adapt(*vi.Start(), start);
+  if (vi.Stride()) stride = adapt(*vi.Stride(), stride);
+  if (!start || !stride) return nullptr;
+  if (start.getType() != elemTy)
+    start = CastNumericValue(loc, start, BaseType::S32, chTy->ElemType());
+  if (stride.getType() != elemTy)
+    stride = CastNumericValue(loc, stride, BaseType::S32, chTy->ElemType());
+
+  bool isFloat = mlir::isa<mlir::FloatType>(elemTy);
+  llvm::SmallVector<mlir::Value> elems;
+  elems.reserve(lanes);
+  for (int64_t lane = 0; lane < lanes; ++lane) {
+    if (lane == 0) {
+      elems.push_back(start);
+      continue;
+    }
+    mlir::Value laneConst = makeConst(lane);
+    mlir::Value term =
+        isFloat ? (mlir::Value)builder.create<mlir::arith::MulFOp>(loc, stride,
+                                                                   laneConst)
+                : (mlir::Value)builder.create<mlir::arith::MulIOp>(loc, stride,
+                                                                   laneConst);
+    mlir::Value value =
+        isFloat
+            ? (mlir::Value)builder.create<mlir::arith::AddFOp>(loc, start, term)
+            : (mlir::Value)builder.create<mlir::arith::AddIOp>(loc, start,
+                                                               term);
+    elems.push_back(value);
+  }
+  return builder.create<mlir::vector::FromElementsOp>(loc, vecTy, elems);
+}
+
+namespace {
+
+struct VectorAddressPart {
+  bool isVector = false;
+  mlir::Value value;
+};
+
+} // namespace
+
+mlir::Value ASTCoIRGen::EmitVectorLoad(AST::VectorMemory& vm) {
+  auto loc = Loc(vm);
+  auto chTy = dyn_cast<Choreo::VectorType>(NodeType(vm));
+  if (!chTy) return nullptr;
+  auto vecTy = ToMLIRVectorType(*chTy);
+  auto elemTy = vecTy.getElementType();
+  int64_t lanes = vecTy.getNumElements();
+  auto indexTy = mlir::IndexType::get(&IRContext());
+
+  auto* da = vm.Address().get();
+  auto tensorVal = LookupValue(da->GetDataName());
+  if (!tensorVal) tensorVal = LookupValue(da->GetDataName() + ".data");
+  if (!tensorVal) return nullptr;
+  auto tty = mlir::dyn_cast<coir::TensorType>(tensorVal.getType());
+  if (!tty) return nullptr;
+
+  llvm::SmallVector<VectorAddressPart> parts;
+  for (auto& idx : da->GetIndices()) {
+    bool isVec = NodeType(*idx) && isa<Choreo::VectorType>(NodeType(*idx));
+    auto val = EmitExpr(*idx);
+    if (!val) {
+      if (auto* id = dyn_cast<AST::Identifier>(idx.get()))
+        val = LookupValue(id->name);
+    }
+    if (!val) return nullptr;
+    if (isVec) {
+      if (!mlir::isa<mlir::VectorType>(val.getType())) return nullptr;
+      parts.push_back({true, val});
+    } else {
+      if (!mlir::isa<mlir::IndexType>(val.getType()))
+        val = builder.create<mlir::arith::IndexCastOp>(loc, indexTy, val);
+      parts.push_back({false, val});
+    }
+  }
+
+  BaseType srcBT = BaseType::F32;
+  if (auto daTy = NodeType(*da))
+    if (auto sty = dyn_cast<ScalarType>(daTy)) srcBT = sty->GetBaseType();
+
+  llvm::SmallVector<mlir::Value> loadedLanes;
+  loadedLanes.reserve(lanes);
+  for (int64_t lane = 0; lane < lanes; ++lane) {
+    llvm::SmallVector<mlir::Value> idxVals;
+    for (auto& part : parts) {
+      if (!part.isVector) {
+        idxVals.push_back(part.value);
+        continue;
+      }
+      mlir::Value pos = builder.create<mlir::arith::ConstantIndexOp>(loc, lane);
+      mlir::Value laneVal =
+          builder.create<mlir::vector::ExtractElementOp>(loc, part.value, pos);
+      if (!mlir::isa<mlir::IndexType>(laneVal.getType()))
+        laneVal =
+            builder.create<mlir::arith::IndexCastOp>(loc, indexTy, laneVal);
+      idxVals.push_back(laneVal);
+    }
+    auto load = builder.create<coir::TensorLoadElemOp>(
+        loc, tty.getElementType(), tensorVal, idxVals);
+    mlir::Value laneVal = load.getResult();
+    if (laneVal.getType() != elemTy)
+      laneVal = CastNumericValue(loc, laneVal, srcBT, chTy->ElemType());
+    loadedLanes.push_back(laneVal);
+  }
+  return builder.create<mlir::vector::FromElementsOp>(loc, vecTy, loadedLanes)
+      .getResult();
+}
+
+void ASTCoIRGen::EmitVectorStore(AST::VectorMemory& vm) {
+  auto loc = Loc(vm);
+  auto* da = vm.Address().get();
+  auto tensorVal = LookupValue(da->GetDataName());
+  if (!tensorVal) tensorVal = LookupValue(da->GetDataName() + ".data");
+  if (!tensorVal) return;
+  auto tty = mlir::dyn_cast<coir::TensorType>(tensorVal.getType());
+  if (!tty) return;
+
+  auto indexTy = mlir::IndexType::get(&IRContext());
+  llvm::SmallVector<VectorAddressPart> parts;
+  int64_t lanes = 0;
+  for (auto& idx : da->GetIndices()) {
+    bool isVec = NodeType(*idx) && isa<Choreo::VectorType>(NodeType(*idx));
+    auto val = EmitExpr(*idx);
+    if (!val) {
+      if (auto* id = dyn_cast<AST::Identifier>(idx.get()))
+        val = LookupValue(id->name);
+    }
+    if (!val) return;
+    if (isVec) {
+      auto vt = mlir::dyn_cast<mlir::VectorType>(val.getType());
+      if (!vt) return;
+      if (lanes && vt.getNumElements() != lanes) return;
+      lanes = vt.getNumElements();
+      parts.push_back({true, val});
+    } else {
+      if (!mlir::isa<mlir::IndexType>(val.getType()))
+        val = builder.create<mlir::arith::IndexCastOp>(loc, indexTy, val);
+      parts.push_back({false, val});
+    }
+  }
+
+  mlir::Value storeVal = vm.Value() ? EmitExpr(*vm.Value()) : nullptr;
+  if (!storeVal) return;
+  auto storeVecTy = mlir::dyn_cast<mlir::VectorType>(storeVal.getType());
+  bool storeIsVector = storeVecTy != nullptr;
+  if (storeIsVector) {
+    if (lanes && storeVecTy.getNumElements() != lanes) return;
+    if (!lanes) lanes = storeVecTy.getNumElements();
+  }
+  if (lanes == 0) return;
+
+  BaseType dstBT = BaseType::F32;
+  if (auto daTy = NodeType(*da))
+    if (auto sty = dyn_cast<ScalarType>(daTy)) dstBT = sty->GetBaseType();
+  BaseType valueBT = dstBT;
+  if (vm.Value()) {
+    auto vty = NodeType(*vm.Value());
+    if (vty) valueBT = ScalarOrVectorElementType(vty);
+  }
+
+  for (int64_t lane = 0; lane < lanes; ++lane) {
+    mlir::Value laneVal = storeVal;
+    if (storeIsVector) {
+      mlir::Value pos = builder.create<mlir::arith::ConstantIndexOp>(loc, lane);
+      laneVal =
+          builder.create<mlir::vector::ExtractElementOp>(loc, storeVal, pos);
+    }
+    if (laneVal.getType() != tty.getElementType())
+      laneVal = CastNumericValue(loc, laneVal, valueBT, dstBT);
+
+    llvm::SmallVector<mlir::Value> idxVals;
+    for (auto& part : parts) {
+      if (!part.isVector) {
+        idxVals.push_back(part.value);
+        continue;
+      }
+      mlir::Value pos = builder.create<mlir::arith::ConstantIndexOp>(loc, lane);
+      mlir::Value laneIdx =
+          builder.create<mlir::vector::ExtractElementOp>(loc, part.value, pos);
+      if (!mlir::isa<mlir::IndexType>(laneIdx.getType()))
+        laneIdx =
+            builder.create<mlir::arith::IndexCastOp>(loc, indexTy, laneIdx);
+      idxVals.push_back(laneIdx);
+    }
+    builder.create<coir::TensorStoreElemOp>(loc, laneVal, tensorVal, idxVals);
   }
 }
 
@@ -1821,6 +2227,12 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
 
   if (auto* select = dyn_cast<AST::Select>(&n)) return EmitSelect(*select);
 
+  if (auto* vi = dyn_cast<AST::VectorIndex>(&n)) return EmitVectorIndex(*vi);
+  if (auto* vm = dyn_cast<AST::VectorMemory>(&n)) {
+    if (!vm->IsLoad()) return nullptr;
+    return EmitVectorLoad(*vm);
+  }
+
   if (auto* id = dyn_cast<AST::Identifier>(&n)) {
     return LookupValue(id->name);
   }
@@ -1904,59 +2316,7 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
   if (auto* ce = dyn_cast<AST::CastExpr>(&n)) {
     auto inner = EmitExpr(*ce->GetR());
     if (!inner) return nullptr;
-    if (ce->FromType() == ce->ToType()) return inner;
-    auto toBT = ce->ToType();
-    bool fromFloat = IsFloatType(ce->FromType());
-    bool toFloat = IsFloatType(toBT);
-    bool fromInt = IsIntegerType(ce->FromType());
-    bool toInt = IsIntegerType(toBT);
-    auto getFloatTy = [&](BaseType bt) -> mlir::Type {
-      if (bt == BaseType::F16) return mlir::Float16Type::get(&IRContext());
-      if (bt == BaseType::F32) return mlir::Float32Type::get(&IRContext());
-      if (bt == BaseType::F64) return mlir::Float64Type::get(&IRContext());
-      if (bt == BaseType::BF16) return mlir::BFloat16Type::get(&IRContext());
-      return {};
-    };
-    if (fromFloat && toFloat) {
-      auto targetTy = getFloatTy(toBT);
-      if (targetTy && targetTy != inner.getType()) {
-        unsigned fromBits = inner.getType().getIntOrFloatBitWidth();
-        unsigned toBits = targetTy.getIntOrFloatBitWidth();
-        if (toBits > fromBits)
-          return builder.create<mlir::arith::ExtFOp>(loc, targetTy, inner);
-        else
-          return builder.create<mlir::arith::TruncFOp>(loc, targetTy, inner);
-      }
-    } else if (fromInt && toFloat) {
-      auto targetTy = getFloatTy(toBT);
-      if (targetTy) {
-        if (mlir::isa<mlir::IndexType>(inner.getType()))
-          inner = builder.create<mlir::arith::IndexCastOp>(
-              loc, builder.getI32Type(), inner);
-        if (IsSignedType(ce->FromType()))
-          return builder.create<mlir::arith::SIToFPOp>(loc, targetTy, inner);
-        else
-          return builder.create<mlir::arith::UIToFPOp>(loc, targetTy, inner);
-      }
-    } else if (fromFloat && toInt) {
-      auto getBits = [](BaseType bt) -> unsigned {
-        switch (bt) {
-        case BaseType::S8:
-        case BaseType::U8: return 8;
-        case BaseType::S16:
-        case BaseType::U16: return 16;
-        case BaseType::S64:
-        case BaseType::U64: return 64;
-        default: return 32;
-        }
-      };
-      auto intTy = mlir::IntegerType::get(&IRContext(), getBits(toBT));
-      if (IsSignedType(toBT))
-        return builder.create<mlir::arith::FPToSIOp>(loc, intTy, inner);
-      else
-        return builder.create<mlir::arith::FPToUIOp>(loc, intTy, inner);
-    }
-    return inner;
+    return CastNumericValue(loc, inner, ce->FromType(), ce->ToType());
   }
 
   if (auto* call = dyn_cast<AST::Call>(&n)) {
@@ -1974,6 +2334,10 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       }
       if (operands.empty()) return nullptr;
       mlir::Type resTy = operands[0].getType();
+      if (auto cty = NodeType(*call)) {
+        if (auto vty = dyn_cast<Choreo::VectorType>(cty))
+          resTy = ToMLIRVectorType(*vty);
+      }
       if (mlir::isa<mlir::IndexType>(resTy))
         resTy = mlir::IntegerType::get(&IRContext(), 32,
                                        mlir::IntegerType::Signless);
@@ -2006,6 +2370,14 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
           (call->IsIntrinsic() || CCtx().MatchIntrinsicPrefix(fname))
               ? builder.getBoolAttr(true)
               : nullptr); // is_intrinsic
+      if (fname == "__min" || fname == "__max") {
+        if (auto cty = NodeType(*call)) {
+          BaseType ebt = ScalarOrVectorElementType(cty);
+          if (ebt == BaseType::BOOL ||
+              (IsIntegerType(ebt) && IsUnsignedType(ebt)))
+            callOp->setAttr("coir.unsigned", builder.getBoolAttr(true));
+        }
+      }
       return callOp.getResult();
     }
     // Handle device function calls used as expressions
@@ -2238,20 +2610,67 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       auto rhs = EmitExpr(*expr->GetR());
       if (!lhs || !rhs) return nullptr;
 
-      if (lhs.getType() != rhs.getType()) {
-        if (mlir::isa<mlir::IndexType>(lhs.getType()) &&
-            mlir::isa<mlir::IntegerType>(rhs.getType()))
-          rhs =
-              builder.create<mlir::arith::IndexCastOp>(loc, lhs.getType(), rhs);
-        else if (mlir::isa<mlir::IndexType>(rhs.getType()) &&
-                 mlir::isa<mlir::IntegerType>(lhs.getType()))
-          lhs =
-              builder.create<mlir::arith::IndexCastOp>(loc, rhs.getType(), lhs);
-      }
+      auto lhsNodeTy = NodeType(*expr->GetL());
+      auto rhsNodeTy = NodeType(*expr->GetR());
+      auto resultNodeTy = NodeType(n);
+      bool vectorResult = resultNodeTy && isa<Choreo::VectorType>(resultNodeTy);
+      bool vectorOperand = mlir::isa<mlir::VectorType>(lhs.getType()) ||
+                           mlir::isa<mlir::VectorType>(rhs.getType());
+      mlir::Type resTy;
+      bool isFloat = false;
 
-      auto resTy = lhs.getType();
+      if (vectorResult || vectorOperand) {
+        int64_t lanes = 0;
+        if (vectorResult) {
+          auto rvt = cast<Choreo::VectorType>(resultNodeTy);
+          lanes = static_cast<int64_t>(rvt->ElemCount());
+        } else if (auto vt = mlir::dyn_cast<mlir::VectorType>(lhs.getType())) {
+          lanes = vt.getNumElements();
+        } else if (auto vt = mlir::dyn_cast<mlir::VectorType>(rhs.getType())) {
+          lanes = vt.getNumElements();
+        }
+        BaseType opElemBT = BaseType::UNKNOWN;
+        if (lhsNodeTy && isa<Choreo::VectorType>(lhsNodeTy))
+          opElemBT = ScalarOrVectorElementType(lhsNodeTy);
+        else if (rhsNodeTy && isa<Choreo::VectorType>(rhsNodeTy))
+          opElemBT = ScalarOrVectorElementType(rhsNodeTy);
+        else if (lhsNodeTy)
+          opElemBT = ScalarOrVectorElementType(lhsNodeTy);
+        else if (rhsNodeTy)
+          opElemBT = ScalarOrVectorElementType(rhsNodeTy);
+        if (opElemBT == BaseType::UNKNOWN) {
+          auto elemTy = GetScalarMLIRType(lhs.getType());
+          opElemBT = mlir::isa<mlir::FloatType>(elemTy) ? BaseType::F32
+                                                        : BaseType::S32;
+        }
+        auto operandVecTy =
+            mlir::VectorType::get({lanes}, LowerBaseType(opElemBT));
+        auto AdaptOperand = [&](mlir::Value value,
+                                const ptr<Type>& nodeTy) -> mlir::Value {
+          BaseType fromBT =
+              nodeTy ? ScalarOrVectorElementType(nodeTy) : opElemBT;
+          value = CastNumericValue(loc, value, fromBT, opElemBT);
+          return MaterializeVectorOperand(loc, value, operandVecTy);
+        };
+        lhs = AdaptOperand(lhs, lhsNodeTy);
+        rhs = AdaptOperand(rhs, rhsNodeTy);
+        resTy = operandVecTy;
+        isFloat = IsFloatMLIRType(operandVecTy);
+      } else {
+        if (lhs.getType() != rhs.getType()) {
+          if (mlir::isa<mlir::IndexType>(lhs.getType()) &&
+              mlir::isa<mlir::IntegerType>(rhs.getType()))
+            rhs = builder.create<mlir::arith::IndexCastOp>(loc, lhs.getType(),
+                                                           rhs);
+          else if (mlir::isa<mlir::IndexType>(rhs.getType()) &&
+                   mlir::isa<mlir::IntegerType>(lhs.getType()))
+            lhs = builder.create<mlir::arith::IndexCastOp>(loc, rhs.getType(),
+                                                           lhs);
+        }
+        resTy = lhs.getType();
+        isFloat = mlir::isa<mlir::FloatType>(resTy);
+      }
       bool isMMAFrag = mlir::isa<coir::MMAFragType>(resTy);
-      bool isFloat = mlir::isa<mlir::FloatType>(resTy);
       if (!isFloat && isMMAFrag) {
         auto fragTy = mlir::cast<coir::MMAFragType>(resTy);
         isFloat = mlir::isa<mlir::FloatType>(fragTy.getElementType());
@@ -2304,7 +2723,11 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
         mlir::Value one;
         if (mlir::isa<mlir::IndexType>(resTy))
           one = builder.create<mlir::arith::ConstantIndexOp>(loc, 1);
-        else
+        else if (auto vt = mlir::dyn_cast<mlir::VectorType>(resTy)) {
+          auto scalarOne =
+              COIR_CONSTANT_INT(builder, loc, 1, vt.getElementType());
+          one = BroadcastToVector(loc, scalarOne, vt);
+        } else
           one = COIR_CONSTANT_INT(builder, loc, 1, resTy);
         auto sum = isFloat ? (mlir::Value)builder.create<mlir::arith::AddFOp>(
                                  loc, lhs, rhs)
@@ -2407,6 +2830,51 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       auto trueVal = EmitExpr(*expr->GetL());
       auto falseVal = EmitExpr(*expr->GetR());
       if (!cond || !trueVal || !falseVal) return nullptr;
+      auto resultNodeTy = NodeType(n);
+      if (resultNodeTy && isa<Choreo::VectorType>(resultNodeTy)) {
+        auto rvt = cast<Choreo::VectorType>(resultNodeTy);
+        auto vecTy = ToMLIRVectorType(*rvt);
+        int64_t lanes = vecTy.getNumElements();
+        auto boolVecTy = mlir::VectorType::get({lanes}, builder.getI1Type());
+        if (!mlir::isa<mlir::VectorType>(cond.getType())) {
+          if (!cond.getType().isInteger(1)) {
+            mlir::Value zero;
+            if (mlir::isa<mlir::IndexType>(cond.getType()))
+              zero = builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
+            else
+              zero = COIR_CONSTANT_INT(builder, loc, 0, cond.getType());
+            cond = builder.create<mlir::arith::CmpIOp>(
+                loc, mlir::arith::CmpIPredicate::ne, cond, zero);
+          }
+          cond = BroadcastToVector(loc, cond, boolVecTy);
+        } else if (cond.getType() != boolVecTy) {
+          auto condVecTy = mlir::cast<mlir::VectorType>(cond.getType());
+          auto condElemTy = condVecTy.getElementType();
+          if (auto ft = mlir::dyn_cast<mlir::FloatType>(condElemTy)) {
+            auto zeroElem =
+                COIR_CONSTANT_FLOAT(builder, loc, llvm::APFloat(0.0f), ft);
+            auto zeros = BroadcastToVector(loc, zeroElem, condVecTy);
+            cond = builder.create<mlir::arith::CmpFOp>(
+                loc, mlir::arith::CmpFPredicate::UNE, cond, zeros);
+          } else {
+            auto zeroElem = COIR_CONSTANT_INT(builder, loc, 0, condElemTy);
+            auto zeros = BroadcastToVector(loc, zeroElem, condVecTy);
+            cond = builder.create<mlir::arith::CmpIOp>(
+                loc, mlir::arith::CmpIPredicate::ne, cond, zeros);
+          }
+        }
+        auto AdaptArm = [&](mlir::Value value,
+                            const ptr<Type>& nodeTy) -> mlir::Value {
+          BaseType fromBT =
+              nodeTy ? ScalarOrVectorElementType(nodeTy) : rvt->ElemType();
+          value = CastNumericValue(loc, value, fromBT, rvt->ElemType());
+          return MaterializeVectorOperand(loc, value, vecTy);
+        };
+        trueVal = AdaptArm(trueVal, NodeType(*expr->GetL()));
+        falseVal = AdaptArm(falseVal, NodeType(*expr->GetR()));
+        return builder.create<mlir::arith::SelectOp>(loc, cond, trueVal,
+                                                     falseVal);
+      }
       if (!cond.getType().isInteger(1)) {
         auto zero = COIR_CONSTANT_INT(builder, loc, 0, cond.getType());
         cond = builder.create<mlir::arith::CmpIOp>(
@@ -2473,6 +2941,22 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       if (op == Op::LogicNot) {
         auto operand = EmitExpr(*expr->GetR());
         if (!operand) return nullptr;
+        auto scalarOne =
+            COIR_CONSTANT_INT(builder, loc, 1, builder.getI1Type());
+        if (auto vt = mlir::dyn_cast<mlir::VectorType>(operand.getType())) {
+          auto boolVecTy =
+              mlir::VectorType::get({vt.getNumElements()}, builder.getI1Type());
+          if (vt.getElementType() != builder.getI1Type()) {
+            auto zeroElem =
+                COIR_CONSTANT_INT(builder, loc, 0, vt.getElementType());
+            auto zeros = BroadcastToVector(loc, zeroElem, vt);
+            operand = builder.create<mlir::arith::CmpIOp>(
+                loc, mlir::arith::CmpIPredicate::ne, operand, zeros);
+          }
+          auto ones = BroadcastToVector(loc, scalarOne, boolVecTy);
+          return (mlir::Value)builder.create<mlir::arith::XOrIOp>(loc, operand,
+                                                                  ones);
+        }
         if (!operand.getType().isInteger(1)) {
           mlir::Value zero;
           if (mlir::isa<mlir::IndexType>(operand.getType()))
@@ -2506,7 +2990,21 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       }
       auto operand = EmitExpr(*expr->GetR());
       if (!operand) return nullptr;
+      bool opIsVec = mlir::isa<mlir::VectorType>(operand.getType());
       if (op == Op::Sub) {
+        if (opIsVec) {
+          auto vt = cast<mlir::VectorType>(operand.getType());
+          auto elemTy = vt.getElementType();
+          mlir::Value zero;
+          if (auto ft = mlir::dyn_cast<mlir::FloatType>(elemTy)) {
+            zero = COIR_CONSTANT_FLOAT(builder, loc, llvm::APFloat(0.0f), ft);
+            zero = BroadcastToVector(loc, zero, vt);
+            return builder.create<mlir::arith::SubFOp>(loc, zero, operand);
+          }
+          zero = COIR_CONSTANT_INT(builder, loc, 0, elemTy);
+          zero = BroadcastToVector(loc, zero, vt);
+          return builder.create<mlir::arith::SubIOp>(loc, zero, operand);
+        }
         bool isFloat = mlir::isa<mlir::FloatType>(operand.getType());
         if (isFloat) {
           auto zero = COIR_CONSTANT_FLOAT(
@@ -2520,6 +3018,13 @@ mlir::Value ASTCoIRGen::EmitExpr(AST::Node& n) {
       }
       if (op == Op::BitNot) {
         auto opTy = operand.getType();
+        if (auto vt = mlir::dyn_cast<mlir::VectorType>(opTy)) {
+          auto maskScalar =
+              COIR_CONSTANT_INT(builder, loc, -1, vt.getElementType());
+          auto mask = BroadcastToVector(loc, maskScalar, vt);
+          return (mlir::Value)builder.create<mlir::arith::XOrIOp>(loc, operand,
+                                                                  mask);
+        }
         if (mlir::isa<mlir::IndexType>(opTy)) {
           auto i32Ty = mlir::IntegerType::get(&IRContext(), 32,
                                               mlir::IntegerType::Signless);

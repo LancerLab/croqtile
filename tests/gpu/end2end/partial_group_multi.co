@@ -1,0 +1,33 @@
+// REQUIRES: TARGET-GPU
+// RUN: choreo -t cute -gs %s | bash -s -- --execute | FileCheck --match-full-lines %s
+// RUN: cocc -t gpu -gs %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+// Multiple physical groups with fewer active lanes per group. Each group keeps
+// its warp-wide launch width while only lanes below the active bound write.
+
+__co__ s32 [64] partial_group_multi(s32 [64] inp) {
+  s32[inp.span] out;
+  parallel p by 1 : block {
+    parallel g by 4 : group {
+      parallel t by 16 : thread {
+        s32 idx = g * 16 + t;
+        out.at(idx) = inp.at(idx);
+      }
+    }
+  }
+  return out;
+}
+
+int main() {
+  auto a = choreo::make_spandata<choreo::s32>(64);
+  for (size_t i = 0; i < 64; ++i) a[i] = (choreo::s32)(i + 1);
+  auto r = partial_group_multi(a.view());
+  bool passed = true;
+  for (size_t i = 0; i < 64; ++i) passed = passed && r[i] == a[i];
+  std::cout << (passed ? "PASS: partial-group-multi"
+                       : "FAIL: partial-group-multi")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: partial-group-multi

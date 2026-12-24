@@ -94,6 +94,8 @@ set(COIR_MLIR_LIBS
   MLIRMemRefDialect
   MLIRSCFDialect
   MLIRGPUDialect
+  MLIRMathDialect
+  MLIRUBDialect
   MLIRVectorDialect
   MLIRSupport
   MLIRPass
@@ -203,13 +205,16 @@ target_link_libraries(coir-opt PRIVATE
   MLIRLLVMDialect
   MLIRNVVMDialect
   MLIRControlFlowDialect
+  MLIRComplexDialect
   MLIRArithToLLVM
+  MLIRComplexToLLVM
   MLIRControlFlowToLLVM
   MLIRFuncToLLVM
   MLIRGPUToNVVMTransforms
   MLIRGPUPipelines
   MLIRGPUToGPURuntimeTransforms
   MLIRIndexToLLVM
+  MLIRMathToLLVM
   MLIRMemRefToLLVM
   MLIRNVVMToLLVM
   MLIRSCFToControlFlow
@@ -217,6 +222,10 @@ target_link_libraries(coir-opt PRIVATE
   MLIRGPUTransforms
   MLIRFuncAllExtensions
   MLIRNVVMToLLVMIRTranslation
+  MLIRUBDialect
+  MLIRUBToLLVM
+  MLIRVectorToLLVM
+  MLIRVectorToLLVMPass
 )
 # Link all codegen libs (for pass registration)
 foreach(_lib ${COIR_CODEGEN_LIBS})
