@@ -6,8 +6,8 @@ __co__ auto dma_copy_sync(s32 [6, 17, 64] input) {
   s32 [input.span] output;
 
   parallel by 1, by 1 {
-    f = dma.copy input => shared;
-    dma.copy f.data => output;
+    f = dma.copy input => shared : block;
+    dma.copy f.data => output : block;
   }
 
   return output;
@@ -18,8 +18,8 @@ __co__ auto dma_copy_future(s32 [6, 17, 64] input) {
   s32 [input.span] output;
 
   parallel by 1, by 1 {
-    f = dma.copy input => shared;
-    dma.copy f.data => output;
+    f = dma.copy input => shared : block;
+    dma.copy f.data => output : block;
   }
 
   return output;
@@ -30,8 +30,8 @@ __co__ auto dma_copy_2d(s32 [32, 64] input) {
   s32 [input.span] output;
 
   parallel by 1, by 1 {
-    f = dma.copy input => shared;
-    dma.copy f.data => output;
+    f = dma.copy input => shared : block;
+    dma.copy f.data => output : block;
   }
 
   return output;
@@ -42,9 +42,23 @@ __co__ auto dma_copy_1d(s32 [128] input) {
   s32 [128] output;
 
   parallel by 1, by 1 {
-    f = dma.copy input => shared;
-    dma.copy f.data => output;
+    f = dma.copy input => shared : block;
+    dma.copy f.data => output : block;
   }
+
+  return output;
+}
+
+// --- Test 5: thread-level per-lane DMA copy ---
+__co__ auto dma_copy_thread_per_lane(s32 [4, 32] input) {
+  s32 [4, 32] output;
+
+  parallel p by 4 : block
+    parallel q by 32 : thread {
+      local s32 [1, 1] elem;
+      dma.copy input.chunkat(p, q) => elem;
+      dma.copy elem => output.chunkat(p, q);
+    }
 
   return output;
 }
@@ -101,9 +115,25 @@ int main() {
 
     std::cout << "Test copy_1d Passed" << std::endl;
   }
+
+  {
+    auto a = choreo::make_spandata<choreo::s32>(4, 32);
+    for (size_t i = 0; i < 4; ++i)
+      for (size_t j = 0; j < 32; ++j)
+        a[i][j] = static_cast<choreo::s32>(i * 32 + j);
+
+    auto res = dma_copy_thread_per_lane(a.view());
+    for (size_t i = 0; i < 4; ++i)
+      for (size_t j = 0; j < 32; ++j)
+        choreo::choreo_assert(a[i][j] == res[i][j],
+                              "copy_thread_per_lane mismatch");
+
+    std::cout << "Test copy_thread_per_lane Passed" << std::endl;
+  }
 }
 
 // CHECK: Test copy_sync Passed
 // CHECK: Test copy_future Passed
 // CHECK: Test copy_2d Passed
 // CHECK: Test copy_1d Passed
+// CHECK: Test copy_thread_per_lane Passed

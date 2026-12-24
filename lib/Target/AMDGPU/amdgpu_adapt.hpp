@@ -288,8 +288,6 @@ public:
       Error1(n.LOC(), "HIP does not allow sync " + n.operation.substr(1) +
                           " (global -> global). Use host memcpy instead.");
 
-    n.SetLevel(ParallelLevel::THREAD);
-
     // DMA size validation: total transfer <= 4GB
     if (isa<AST::ChunkAt>(n.to)) {
       auto t_sty =

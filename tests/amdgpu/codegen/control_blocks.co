@@ -33,11 +33,11 @@ __co__ auto test_inthreads(s32 [128] input) {
   parallel p by 1 : block
     parallel q by 128 : thread {
       shared s32[128] buf;
-      dma.copy input => buf;
+      dma.copy input => buf : block;
       inthreads (q < 64) {
         buf.at(q) = buf.at(q) * 2;
       }
-      dma.copy buf => output;
+      dma.copy buf => output : block;
     }
   return output;
 }

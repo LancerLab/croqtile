@@ -5,8 +5,8 @@ __co__ auto dma_copy_basic(s32 [32, 32] input) {
   s32[input.span] output;
 
   parallel by 1, by 1 {
-    f = dma.copy input => shared;
-    dma.copy f.data => output;
+    f = dma.copy input => shared : block;
+    dma.copy f.data => output : block;
   }
 
   return output;
@@ -36,14 +36,15 @@ __co__ auto dma_copy_chunkat(s32 [128, 64] input) {
   parallel p by 4 : block
     parallel q by 64 : thread {
       shared s32 [32, 64] tile;
-      dma.copy input.chunkat(p, _) => tile;
-      dma.copy tile => output.chunkat(p, _);
+      dma.copy input.chunkat(p, _) => tile : block;
+      dma.copy tile => output.chunkat(p, _) : block;
     }
 
   return output;
 }
 
 // CHECK-LABEL: __global__ void __choreo_device_dma_copy_chunkat
+// CHECK:         for (size_t __i = threadIdx.x; __i < {{.*}} / sizeof(int); __i += blockDim.x)
 // CHECK:         ((int*)(input) + (blockIdx.x * 2048))
 // CHECK:         ((int*)(output) + (blockIdx.x * 2048))
 // Host code: grid dimension matches tiling factor
@@ -59,8 +60,8 @@ __co__ auto dma_copy_subspan_at(s32 [64, 64] input) {
   parallel p by 4 : block
     parallel q by 32 : thread {
       shared s32 [16, 16] tile;
-      dma.copy input.subspan(16, 16).at(p, 0) => tile;
-      dma.copy tile => output.subspan(16, 16).at(p, 0);
+      dma.copy input.subspan(16, 16).at(p, 0) => tile : block;
+      dma.copy tile => output.subspan(16, 16).at(p, 0) : block;
     }
 
   return output;
@@ -79,8 +80,8 @@ __co__ auto dma_copy_view_from(s32 [64, 32] input) {
   parallel p by 4 : block
     parallel q by 32 : thread {
       shared s32 [16, 32] tile;
-      dma.copy input.view(16, 32).from(p * 16, 0) => tile;
-      dma.copy tile => output.view(16, 32).from(p * 16, 0);
+      dma.copy input.view(16, 32).from(p * 16, 0) => tile : block;
+      dma.copy tile => output.view(16, 32).from(p * 16, 0) : block;
     }
 
   return output;
@@ -99,8 +100,8 @@ __co__ auto dma_copy_mixed(s32 [64, 32] input) {
   parallel p by 4 : block
     parallel q by 32 : thread {
       shared s32 [16, 32] tile;
-      dma.copy input.view(16, 32).from(p * 16, 0) => tile;
-      dma.copy tile => output.chunkat(p, _);
+      dma.copy input.view(16, 32).from(p * 16, 0) => tile : block;
+      dma.copy tile => output.chunkat(p, _) : block;
     }
 
   return output;
@@ -111,3 +112,25 @@ __co__ auto dma_copy_mixed(s32 [64, 32] input) {
 // CHECK-LABEL: __global__ void __choreo_device_dma_copy_mixed
 // CHECK:         ((int*)(input) + (blockIdx.x * 512))
 // CHECK:         ((int*)(output) + (blockIdx.x * 512))
+
+// --- Test 6: thread-level copy runs per lane ---
+__co__ auto dma_copy_thread_per_lane(s32 [4, 32] input) {
+  s32[4, 32] output;
+
+  parallel p by 4 : block
+    parallel q by 32 : thread {
+      local s32 [1, 1] elem;
+      dma.copy input.chunkat(p, q) => elem;
+      dma.copy elem => output.chunkat(p, q);
+    }
+
+  return output;
+}
+
+// A thread-level copy is per lane: each lane copies its own slice without a
+// block-wide stride.
+// CHECK-LABEL: __global__ void __choreo_device_dma_copy_thread_per_lane
+// CHECK:         for (size_t __i = 0; __i < {{.*}} / sizeof(int); ++__i)
+// CHECK-NEXT:      ((int*)elem)[__i] = ((int*){{.*}})[__i]
+// CHECK:         for (size_t __i = 0; __i < {{.*}} / sizeof(int); ++__i)
+// CHECK-NEXT:      ((int*){{.*}})[__i] = ((int*)elem)[__i]

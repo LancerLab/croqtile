@@ -6,7 +6,7 @@ __co__ auto transp_basic(s32 [8, 16] input) {
 
   parallel p by 1 : block
     parallel q by 32 : thread {
-      dma.transp<1,0> input => output;
+      dma.transp<1,0> input => output : block;
     }
 
   return output;
@@ -26,7 +26,7 @@ __co__ auto transp_3d(s32 [3, 4, 5] input) {
 
   parallel p by 1 : block
     parallel q by 32 : thread {
-      dma.transp<2,0,1> input => output;
+      dma.transp<2,0,1> input => output : block;
     }
 
   return output;
@@ -45,7 +45,7 @@ __co__ auto transp_chunkat(s32 [32, 16] input) {
 
   parallel p by 2 : block
     parallel q by 32 : thread {
-      dma.transp<1,0> input.chunkat(p, _) => output;
+      dma.transp<1,0> input.chunkat(p, _) => output : block;
     }
 
   return output;

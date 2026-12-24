@@ -243,7 +243,8 @@ private:
   void EmitDeviceVirtualIndices(AST::ParallelBy*);
   void EmitHipFree();
 
-  void EmitDMACopy(const HIPDMALoweringDecision& dec,
+  void EmitDMALoopHeader(ParallelLevel level, const std::string& count_expr);
+  void EmitDMACopy(const HIPDMALoweringDecision& dec, ParallelLevel level,
                    const std::string& from_expr, const std::string& to_expr,
                    const ptr<SpannedType>& to_sty);
   void EmitDMAPad(AST::DMA& n, const HIPDMALoweringDecision& dec,

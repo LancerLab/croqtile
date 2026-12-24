@@ -1250,7 +1250,7 @@ bool HIPCodeGen::Visit(AST::DMA& n) {
   } else if (dec->IsTranspose()) {
     EmitDMATranspose(n, *dec, from_expr, to_expr, from_sty, to_sty);
   } else {
-    EmitDMACopy(*dec, from_expr, to_expr, to_sty);
+    EmitDMACopy(*dec, n.GetLevel(), from_expr, to_expr, to_sty);
   }
 
   if (!is_async) ds << d_indent << "__syncthreads();\n";
@@ -1258,14 +1258,24 @@ bool HIPCodeGen::Visit(AST::DMA& n) {
   return true;
 }
 
+// A block/group copy is fulfilled cooperatively by the whole block, so every
+// thread walks the transfer with a block-wide stride. A thread-level copy is
+// per-lane data: each lane copies its own slice without striding the block.
+void HIPCodeGen::EmitDMALoopHeader(ParallelLevel level,
+                                   const std::string& count_expr) {
+  bool per_lane = (level == ParallelLevel::THREAD);
+  ds << d_indent << "for (size_t __i = " << (per_lane ? "0" : "threadIdx.x")
+     << "; __i < " << count_expr << "; "
+     << (per_lane ? "++__i" : "__i += blockDim.x") << ") {\n";
+}
+
 void HIPCodeGen::EmitDMACopy(const HIPDMALoweringDecision& dec,
-                             const std::string& from_expr,
+                             ParallelLevel level, const std::string& from_expr,
                              const std::string& to_expr,
                              const ptr<SpannedType>& to_sty) {
   auto bt_name = HIPNameBaseType(dec.elem_type);
-  auto size_expr = UnScopedSizeExpr(*to_sty);
-  ds << d_indent << "for (size_t __i = threadIdx.x; __i < " << size_expr
-     << " / sizeof(" << bt_name << "); __i += blockDim.x) {\n";
+  auto elem_count = UnScopedSizeExpr(*to_sty) + " / sizeof(" + bt_name + ")";
+  EmitDMALoopHeader(level, elem_count);
   ds << d_indent << "  ((" << bt_name << "*)" << to_expr << ")[__i] = "
      << "((" << bt_name << "*)" << from_expr << ")[__i];\n";
   ds << d_indent << "}\n";
@@ -1286,8 +1296,7 @@ void HIPCodeGen::EmitDMAPad(AST::DMA& n, const HIPDMALoweringDecision& dec,
   if (pad_cfg->GetPadValue()) pad_val = ExprSTR(pad_cfg->GetPadValue(), false);
 
   // Step 1: fill entire destination with pad value
-  ds << d_indent << "for (size_t __i = threadIdx.x; __i < " << to_size_expr
-     << " / sizeof(" << bt_name << "); __i += blockDim.x) {\n";
+  EmitDMALoopHeader(n.GetLevel(), to_size_expr + " / sizeof(" + bt_name + ")");
   ds << d_indent << "  ((" << bt_name << "*)" << to_expr << ")[__i] = ("
      << bt_name << ")" << pad_val << ";\n";
   ds << d_indent << "}\n";
@@ -1318,8 +1327,7 @@ void HIPCodeGen::EmitDMAPad(AST::DMA& n, const HIPDMALoweringDecision& dec,
     to_dim_strs.push_back(ValueSTR(to_vals[i]));
   }
 
-  ds << d_indent << "for (size_t __i = threadIdx.x; __i < " << from_elem_count
-     << "; __i += blockDim.x) {\n";
+  EmitDMALoopHeader(n.GetLevel(), from_elem_count);
 
   // Decompose flat index __i into multi-dim coords using from_shape
   ds << d_indent << "  size_t __rem = __i;\n";
@@ -1360,7 +1368,8 @@ void HIPCodeGen::EmitDMAPad(AST::DMA& n, const HIPDMALoweringDecision& dec,
   ds << d_indent << "}\n";
 }
 
-void HIPCodeGen::EmitDMATranspose(AST::DMA&, const HIPDMALoweringDecision& dec,
+void HIPCodeGen::EmitDMATranspose(AST::DMA& n,
+                                  const HIPDMALoweringDecision& dec,
                                   const std::string& from_expr,
                                   const std::string& to_expr,
                                   const ptr<SpannedType>& from_sty,
@@ -1388,8 +1397,7 @@ void HIPCodeGen::EmitDMATranspose(AST::DMA&, const HIPDMALoweringDecision& dec,
     to_dim_strs.push_back(ValueSTR(to_vals[i]));
   }
 
-  ds << d_indent << "for (size_t __i = threadIdx.x; __i < " << from_elem_count
-     << "; __i += blockDim.x) {\n";
+  EmitDMALoopHeader(n.GetLevel(), from_elem_count);
 
   // Decompose flat index into source multi-dim coords
   ds << d_indent << "  size_t __rem = __i;\n";

@@ -8,8 +8,8 @@ __co__ auto pad_s2g(s32 [32, 64] input) {
   parallel p by 1 : block
     parallel q by 32 : thread {
       shared s32 [32, 64] buf;
-      dma.copy input.subspan(32, 64) => buf;
-      dma.pad<{2, 4}, {2, 4}, {0, 0}, 99> buf => output;
+      dma.copy input.subspan(32, 64) => buf : block;
+      dma.pad<{2, 4}, {2, 4}, {0, 0}, 99> buf => output : block;
     }
 
   return output;
@@ -21,8 +21,8 @@ __co__ auto pad_g2s(s32 [32, 64] input) {
 
   parallel p by 1 : block
     parallel q by 32 : thread {
-      f = dma.pad<{2, 4}, {2, 4}, {0, 0}, 99> input.subspan(32, 64) => shared;
-      dma.copy f.data => output;
+      f = dma.pad<{2, 4}, {2, 4}, {0, 0}, 99> input.subspan(32, 64) => shared : block;
+      dma.copy f.data => output : block;
     }
 
   return output;
