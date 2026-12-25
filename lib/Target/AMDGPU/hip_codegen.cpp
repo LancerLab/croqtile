@@ -980,11 +980,11 @@ bool HIPCodeGen::Visit(AST::ParallelBy& n) {
   auto bdim_str = [&]() -> std::string {
     auto gc = lc.group_count;
     auto tc = lc.thread_count;
-    auto prod_x = gc.x * tc.x;
-    auto prod_y = gc.y * tc.y;
-    auto prod_z = gc.z * tc.z;
-    return "dim3(" + vi_str(prod_x) + ", " + vi_str(prod_y) + ", " +
-           vi_str(prod_z) + ")";
+    // The device side derives virtual thread/group indices from a flat
+    // threadIdx.x (see EmitDeviceVirtualIndices), so flatten all group and
+    // thread dimensions into blockDim.x.
+    auto thr_total = gc.x * gc.y * gc.z * tc.x * tc.y * tc.z;
+    return "dim3(" + vi_str(thr_total) + ", 1, 1)";
   }();
 
   ds << "\n__global__ ";
