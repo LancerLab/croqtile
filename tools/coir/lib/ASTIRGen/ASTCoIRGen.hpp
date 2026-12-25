@@ -20,6 +20,14 @@ using namespace Choreo;
 
 namespace CoIR {
 
+/// Vector-typed AST nodes and CoIR vector ops are currently lowered only by
+/// the GPU backend. The other CoIR backends consume scalar IR, so the frontend
+/// must stay scalar for those targets even when a loop carries a vectorize
+/// hint.
+inline bool CoIRSupportsVectorCodegen() {
+  return CCtx().TargetName() == "gpu";
+}
+
 struct ASTCoIRGen : public CodeGenerator {
   bool suppress_output = false;
 
@@ -41,7 +49,7 @@ private:
   mlir::Value EmitSelect(AST::Select& select, llvm::StringRef valueSuffix = {});
 
   bool CoIRSupportsExplicitVectors() const {
-    return CCtx().TargetName() == "gpu";
+    return CoIRSupportsVectorCodegen();
   }
   mlir::VectorType ToMLIRVectorType(const Choreo::VectorType& vty);
   mlir::Value EmitVectorIndex(AST::VectorIndex& vi);

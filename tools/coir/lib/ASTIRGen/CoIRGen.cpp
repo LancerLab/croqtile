@@ -32,6 +32,10 @@ int main(int argc, char* argv[]) {
   auto& reg = OptionRegistry::GetInstance();
   std::string input_file = reg.GetInputFileName();
 
+  // Non-GPU CoIR backends emit scalar code and cannot lower vector-typed AST
+  // expressions produced by frontend loop vectorization.
+  if (!CoIR::CoIRSupportsVectorCodegen()) CCtx().SetNoVectorize(true);
+
   CompilerAPI api;
   int fe_status = api.RunFrontend(input_file);
   if (fe_status != 0) return fe_status;
