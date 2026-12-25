@@ -59,6 +59,7 @@ void MultiDimSpans::accept(Choreo::Visitor& v) {
   v.BeforeVisit(*this);
 
   if (list) list->accept(v);
+  if (strides) strides->accept(v);
   v.Visit(*this);
 
   v.AfterVisit(*this);

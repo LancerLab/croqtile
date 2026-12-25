@@ -44,10 +44,38 @@ matmul(lhs_d, rhs_d, res_d);
 
 This is the typical pattern for high-performance kernels where the caller manages device memory explicitly.
 
+A global parameter can also declare explicit element strides for non-dense
+layouts (for example padded rows or heads):
+
+```choreo
+__co__ void strided(global f32 [M, K : K_ROW, 1] input,
+                    global f32 [M, K : OUT_ROW, 1] output) {
+  // input and output are already in device global memory
+  ...
+}
+```
+
+On the host side, construct a strided span with
+`make_strided_spanview` or the three-argument `make_spanview`:
+
+```cpp
+auto input_d = choreo::make_strided_spanview<2, choreo::f32>(
+    a_d, {M, K}, {K_ROW, 1});
+auto output_d = choreo::make_spanview<2, choreo::f32>(
+    c_d, {M, K}, {OUT_ROW, 1});
+strided(input_d, output_d);
+```
+
+Shape and stride lists use element units. Strides must be positive, and the
+kernel entry checks validate symbolic strides and consistency between
+parameters sharing a symbol. Dense `make_spanview<2, choreo::f32>(ptr, {M, K})`
+still wraps a dense row-major pointer without changing its ABI.
+
 | Parameter Style | Memory Location | Host-Side Type | Transfer |
 |----------------|-----------------|----------------|----------|
 | `f32 [M, K] x` | Host | `make_spanned` / `.view()` | Automatic |
 | `global f32 [M, K] x` | Device global | `make_spanview` on device pointer | None (already on device) |
+| `global f32 [M, K : ROW, 1] x` | Device global, strided | `make_strided_spanview` / 3-arg `make_spanview` | None (already on device) |
 
 *(Reference: `tests/gpu/end2end/matmul_f16_dynamic.co`)*
 
@@ -68,7 +96,11 @@ void entry(float* input, float* output) {
 }
 ```
 
-The template parameter is the rank. The shape initializer list provides dimension values.
+The template parameters name the rank and element type
+(`make_spanview<Rank, T>` and `make_spanview<T, Rank>` are both accepted).
+The shape initializer list provides dimension values. For a strided layout,
+pass the element strides as a third argument or use
+`make_strided_spanview<Rank, T>(ptr, shape, strides)`.
 
 Dynamic dimensions are supported -- the Croqtile runtime checks them against the function signature at entry:
 
@@ -88,7 +120,9 @@ If the dimensions don't match, the program terminates with an assertion failure.
 | `choreo::spanned_view<T, Rank>` | Non-owning | Input parameters |
 | `choreo::spanned_data<T, Rank>` | Owning (`unique_ptr`) | Return values |
 
-Both support C-style array indexing (`res[i][j]`) and `.shape()` for dimension queries.
+Both support C-style array indexing (`res[i][j]`) and `.shape()` for dimension
+queries. `spanned_view` also exposes `.stride()` and `.strides()` for
+inspecting the element strides of a strided layout.
 
 ## Return Values
 

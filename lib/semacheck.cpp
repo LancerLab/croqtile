@@ -1124,6 +1124,21 @@ bool SemaChecker::VisitNode(AST::Parameter& n) {
 
   if (n.sym) input_deps.Add(InScopeName(n.sym->name));
 
+  if (auto mds = dyn_cast<AST::MultiDimSpans>(n.type->mdspan_type))
+    if (mds->strides)
+      if (auto sty = GetSpannedType(n.GetType())) {
+        const auto& strides = sty->GetStrides();
+        for (size_t i = 0; i < strides.size(); ++i) {
+          auto pred = sbe::oc_gt(strides[i], sbe::nu(0))->Normalize();
+          if (!IsValidValueItem(pred)) continue;
+          FCtx(fname).GetAssessor(*this).Assess(
+              AssessPolicy::Error, pred,
+              "global span stride for dimension " + std::to_string(i) +
+                  " must be positive (" + STR(strides[i]) + " <= 0).",
+              UsageType::ElementAccess, AssessType::ENTRY, n.LOC(), &n);
+        }
+      }
+
   return true;
 }
 

@@ -923,21 +923,30 @@ bool ShapeInference::Visit(AST::Parameter& n) {
     assert(isa<AST::MultiDimSpans>(n.type->mdspan_type.get()) &&
            "Invalid mdspan.");
     auto span = cast<AST::MultiDimSpans>(n.type->mdspan_type.get());
+    auto BuildSpannedType = [&](const Shape& shape) {
+      ValueList strides;
+      if (span->strides) {
+        auto strd_vns = vn.Flatten(GetValNo(*span->strides));
+        for (auto sv : strd_vns)
+          strides.push_back(vn.GenValueItemFromValueNumber(sv));
+      }
+      if (strides.size() != shape.Rank() || strides.empty())
+        strides = shape.GenDenseStrides();
+      return MakeSpannedType(n.type->base_type, shape, strides);
+    };
     if (span->list) {
       cur_mdspan_vn = GetValNo(*span->list);
       assert(cur_mdspan_vn.IsValid() && "unexpected value number for mdspan.");
 
       // Put alias names of mdspan into the value number table
       SymbolAliasNum(SSTab().ScopedName(n.sym->name + ".span"), cur_mdspan_vn);
-      SetNodeType(*n.type, MakeDenseSpannedType(n.type->base_type,
-                                                span->GetTypeDetail()));
+      SetNodeType(*n.type, BuildSpannedType(span->GetTypeDetail()));
     } else if (IsValidRank(span->Rank())) {
       cur_mdspan_vn = GetValNo(*span->list, VNKind::VNK_MDSPAN);
       assert(cur_mdspan_vn.IsValid() && "unexpected value number for mdspan.");
       // Put alias names of mdspan into the value number table
       SymbolAliasNum(SSTab().ScopedName(n.sym->name + ".span"), cur_mdspan_vn);
-      SetNodeType(*n.type, MakeDenseSpannedType(n.type->base_type,
-                                                span->GetTypeDetail()));
+      SetNodeType(*n.type, BuildSpannedType(span->GetTypeDetail()));
     } else {
       // the value number is unknown at compile time
       Error1(n.LOC(), "The type can not be inferred at compile time.");

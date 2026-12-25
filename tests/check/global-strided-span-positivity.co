@@ -1,0 +1,8 @@
+// RUN: not choreo -t cc -es %s -o - 2>&1 | FileCheck %s
+
+__co__ void zero_stride(global f32 [2, 4 : 0, 1] input) {}
+
+__co__ void negative_stride(global f32 [2, 4 : -1, 1] input) {}
+
+// CHECK: error: global span stride for dimension 0 must be positive (0 <= 0).
+// CHECK: error: global span stride for dimension 0 must be positive (-1 <= 0).

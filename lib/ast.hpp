@@ -1070,6 +1070,7 @@ public:
 struct MultiDimSpans : public Node, public TypeIDProvider<MultiDimSpans> {
   std::string ref_name;           // syntax sugar, could be empty
   ptr<Node> list = nullptr;       // null if the span is dynamically valued
+  ptr<Node> strides = nullptr;    // explicit strides for global span params
   size_t rank = GetInvalidRank(); // dynamic value with known dimension count
 
   // If the mdspan is known
@@ -1100,6 +1101,8 @@ struct MultiDimSpans : public Node, public TypeIDProvider<MultiDimSpans> {
   bool HasValidRank() const { return IsValidRank(rank); }
   size_t Rank() const { return rank; }
   void SetRank(size_t n) { rank = n; }
+  void SetStrides(const ptr<Node>& strd) { strides = strd; }
+  const ptr<Node> GetStrides() const { return strides; }
 
   bool IsSymbolReference() {
     if (ref_name != "") return false;
@@ -1120,15 +1123,19 @@ struct MultiDimSpans : public Node, public TypeIDProvider<MultiDimSpans> {
   }
 
   ptr<Node> CloneImpl() const override {
+    ptr<MultiDimSpans> cloned;
     if (list) {
       if (HasValidRank())
-        return Make<MultiDimSpans>(LOC(), ref_name, CloneP(list), rank);
-      return Make<MultiDimSpans>(LOC(), ref_name, CloneP(list));
-    }
-    if (auto mty = dyn_cast<MDSpanType>(GetType()))
-      return Make<MultiDimSpans>(LOC(), ref_name,
-                                 cast<MDSpanType>(mty->Clone()));
-    return Make<MultiDimSpans>(LOC(), ref_name, rank);
+        cloned = Make<MultiDimSpans>(LOC(), ref_name, CloneP(list), rank);
+      else
+        cloned = Make<MultiDimSpans>(LOC(), ref_name, CloneP(list));
+    } else if (auto mty = dyn_cast<MDSpanType>(GetType()))
+      cloned =
+          Make<MultiDimSpans>(LOC(), ref_name, cast<MDSpanType>(mty->Clone()));
+    else
+      cloned = Make<MultiDimSpans>(LOC(), ref_name, rank);
+    if (strides) cloned->SetStrides(CloneP(strides));
+    return cloned;
   }
 
   void Print(std::ostream& os, const std::string& = {},
@@ -1138,6 +1145,10 @@ struct MultiDimSpans : public Node, public TypeIDProvider<MultiDimSpans> {
     else {
       os << "[";
       list->Print(os, " " + ref_name, with_type);
+      if (strides) {
+        os << " : ";
+        strides->Print(os, " " + ref_name, with_type);
+      }
       os << " ]";
     }
   }

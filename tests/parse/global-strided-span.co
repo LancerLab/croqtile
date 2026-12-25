@@ -1,0 +1,11 @@
+// RUN: choreo -e %s | FileCheck %s
+
+__co__ void d1(global f32 [8 : 2] a) {}
+__co__ void d2(global f32 [4, 8 : S0, 1] b) {}
+__co__ void d3(global f32 [2, 4, 8 : T0, T1, 1] c) {}
+__co__ void d4(global f32 [2, 2, 4, 8 : U0, U1, U2, 1] d) {}
+
+// CHECK: type: f32 [ 8 :  2 ], symbol: a, attr: global-input
+// CHECK: type: f32 [ 4 8 :  S0 1 ], symbol: b, attr: global-input
+// CHECK: type: f32 [ 2 4 8 :  T0 T1 1 ], symbol: c, attr: global-input
+// CHECK: type: f32 [ 2 2 4 8 :  U0 U1 U2 1 ], symbol: d, attr: global-input

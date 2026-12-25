@@ -114,6 +114,38 @@ __co__ auto foo(f32 [16, 17, 5] input) {
 }
 ```
 
+### Strided Global Span Parameters
+
+A `global` span parameter can declare an explicit element stride for every
+dimension using the same `shape : strides` notation as `view`:
+
+```choreo
+__co__ void example(global f32 [M, H, D : ROW_STRIDE, HEAD_STRIDE, 1] q) {
+  parallel p by 1 {
+    local f32 [D] tile;
+    dma.copy q.view(D : 1).from(0, 0, 0) => tile;
+  }
+}
+```
+
+The extents and strides must have the same rank. Strides are measured in
+elements, not bytes, and each element at logical coordinate `(i0, i1, ...)` is
+addressed as `base + i0 * stride_0 + i1 * stride_1 + ...`. When `: strides` is
+present, every axis needs an explicit stride entry; omitting the list keeps the
+existing dense row-major default. Stride entries may be positive integer
+constants or symbolic names. Symbolic extents and strides are supplied by the
+host through the span descriptor and are visible in the kernel body as integer
+values.
+
+Explicit strides are supported on `global` parameters. Strides must be
+positive; zero, negative, broadcast, and overlapping layouts are unsupported.
+Static checks reject non-positive constants and malformed stride lists, while
+entry runtime checks validate symbolic strides. Window checks for
+`view(...).from(...)` and DMA operands use the declared source strides and
+report shape/window and address-range violations. Some DMA lowerings also
+require each outer stride to be an exact multiple of the next stride and emit
+additional compile-time or runtime checks for that restriction.
+
 ### Host-Side API
 
 From C++ host code, raw pointers are wrapped with shape information using the Croqtile runtime:
@@ -124,10 +156,29 @@ auto view = choreo::make_spanview<3>(ptr, {6, 17, 128});
 auto result = choreo_function(view);  // returns spanned_data (owning)
 ```
 
+For an explicit-stride layout, pass the logical shape and the element strides:
+
+```cpp
+auto q_sv = choreo::make_strided_spanview<3, choreo::f32>(
+    q_d, {M, H, D}, {row_stride, head_stride, 1});
+
+// Equivalent explicit-stride constructor:
+auto q_sv2 = choreo::make_spanview<3, choreo::f32>(
+    q_d, {M, H, D}, {row_stride, head_stride, 1});
+```
+
+Strides are in elements and must be positive. The generated host wrapper passes
+shape and stride values to the kernel and checks entry preconditions such as
+positive symbolic strides and consistency between parameters that share a
+symbol. Dense `make_spanview<Rank, T>(ptr, shape)` keeps its existing dense
+row-major behavior and ABI.
+
 - `choreo::spanned_view` -- non-owning reference for passing input data.
 - `choreo::spanned_data` -- owning buffer returned from Croqtile functions.
 
 Both support C-style array indexing and `.shape()` for querying dimensions.
+`spanned_view` also provides `.stride()` and `.strides()` for querying the
+element strides of the associated layout.
 
 ## Buffer Lifetime Management
 

@@ -72,6 +72,13 @@
 | Initialize | `shared s32 [8] b {0}` |
 | From shape | `f32 [input.span] out` |
 | Parameter | `__co__ void f(f32 [M,K] x)` |
+| Strided global parameter | `__co__ void f(global f32 [M, K : ROW, 1] x)` |
+
+A strided global parameter declares an extent and an element stride for every
+axis with `shape : strides`; the two lists must have the same rank. The address
+of logical element `(m, k)` is `base + m * ROW + k * 1`. Strides must be
+positive and may be constants or symbolic names visible in the kernel body.
+Omitting `: strides` keeps the dense row-major layout.
 
 ## Parallel-By
 

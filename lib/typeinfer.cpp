@@ -382,7 +382,13 @@ bool TypeInference::Visit(AST::DataType& n) {
   if (auto mdspan = dyn_cast<AST::MultiDimSpans>(n.mdspan_type)) {
     auto shape = cast<MDSpanType>(mdspan->GetType())->GetShape();
     ValueList strides;
-    if (shape.IsValid()) strides = shape.GenDenseStrides();
+    if (auto existing = dyn_cast<SpannedType>(n.GetType());
+        existing && existing->GetStrides().size() == shape.Rank() &&
+        !existing->GetStrides().empty())
+      strides = existing->GetStrides();
+    if (strides.size() != shape.Rank()) {
+      if (shape.IsValid()) strides = shape.GenDenseStrides();
+    }
     if (n.IsArrayType())
       SetNodeType(n, MakeStridedSpannedArrayType(n.base_type, shape, strides,
                                                  n.ArrayDims()));

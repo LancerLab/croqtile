@@ -1,0 +1,11 @@
+// RUN: not choreo -t cc -es %s -o - 2>&1 | FileCheck %s
+
+__co__ void stride_rank_mismatch(global f32 [2, 4 : 8] input) {}
+
+__co__ void non_global_strides(f32 [2, 4 : 8, 1] input) {}
+
+__co__ f32 [2, 4 : 8, 1] return_strides(global f32 [2, 4] input) { return input; }
+
+// CHECK: error: explicit span stride count (1) must match the span rank (2).
+// CHECK: error: explicit span strides are only supported for global parameters.
+// CHECK: error: explicit span strides are only supported for global parameters.

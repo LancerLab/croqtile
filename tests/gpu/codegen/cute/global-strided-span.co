@@ -1,0 +1,18 @@
+// RUN: choreo -t cute -es %s -o - | FileCheck %s
+
+__co__ void strided_cute(global f32 [4, 3, 4 : Q_ROW, Q_HEAD, 1] q,
+                         global f32 [2, 4] out) {
+  parallel p by 1 {
+    local f32 [2, 4] l;
+    dma.copy q.view(2, 4 : Q_ROW, 1).from(1, 1, 0) => l;
+    dma.copy l => out;
+  }
+}
+
+// CHECK: __global__ void __choreo_device_strided_cute(float * q, float * out, unsigned Q_HEAD, unsigned Q_ROW) {
+// CHECK: cute::make_stride(Q_ROW, cute::Int<1>{})
+// CHECK-LABEL: void strided_cute(const choreo::spanned_view<choreo::f32, 3> & q, const choreo::spanned_view<choreo::f32, 2> & out) {
+// CHECK-DAG: auto &Q_HEAD = q.stride()[1];
+// CHECK-DAG: auto &Q_ROW = q.stride()[0];
+// CHECK-DAG: runtime_check((static_cast<long long>(Q_ROW) > 0LL), "global span stride for dimension 0 must be positive
+// CHECK-DAG: runtime_check((static_cast<long long>(Q_HEAD) > 0LL), "global span stride for dimension 1 must be positive

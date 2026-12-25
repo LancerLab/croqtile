@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 
 #include "assert_site.hpp"
@@ -181,16 +182,28 @@ const std::string CCCodeGen::ExprSTR(AST::ptr<AST::Node> e) const {
       assert(sty && "can only access the element of a spanned type.");
       oss << "*((" << CCBaseTypeName(sty->ElementType()) << "*)"
           << ExprSTR(da->data);
-      size_t idx = 0;
       auto shape = sty->GetShape();
-      for (auto item : da->GetIndices()) {
-        auto offset_vi = sbe::nu(0);
-        if (auto id_node = AST::GetIdentifier(item)) {
-          if (within_map.count(InScopeNameForRef(id_node->name)) &&
-              within_map.at(InScopeNameForRef(id_node->name)).size() > 1) {
-            auto ivs = within_map.at(InScopeNameForRef(id_node->name));
-            for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr) {
-              offset_vi = sbe::sym(*iv_itr);
+      const auto& strides = sty->GetStrides();
+      if (IsFlatContiguousLayout(shape, strides)) {
+        size_t idx = 0;
+        for (auto item : da->GetIndices()) {
+          auto offset_vi = sbe::nu(0);
+          if (auto id_node = AST::GetIdentifier(item)) {
+            if (within_map.count(InScopeNameForRef(id_node->name)) &&
+                within_map.at(InScopeNameForRef(id_node->name)).size() > 1) {
+              auto ivs = within_map.at(InScopeNameForRef(id_node->name));
+              for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr) {
+                offset_vi = sbe::sym(*iv_itr);
+                if (shape.Rank() > idx + 1)
+                  offset_vi =
+                      offset_vi * shape.TrimDims(idx + 1).ElementCountValue();
+                SimplifyExpression(offset_vi);
+                if (!sbe::ceq(offset_vi, sbe::nu(0)))
+                  oss << " + " << ValueSTR(offset_vi);
+                ++idx;
+              }
+            } else {
+              offset_vi = sbe::sym(InScopeNameForRef(id_node->name));
               if (shape.Rank() > idx + 1)
                 offset_vi =
                     offset_vi * shape.TrimDims(idx + 1).ElementCountValue();
@@ -199,8 +212,8 @@ const std::string CCCodeGen::ExprSTR(AST::ptr<AST::Node> e) const {
                 oss << " + " << ValueSTR(offset_vi);
               ++idx;
             }
-          } else {
-            offset_vi = sbe::sym(InScopeNameForRef(id_node->name));
+          } else if (auto int_lit = AST::GetIntLiteral(*item)) {
+            offset_vi = sbe::nu(int_lit->Val());
             if (shape.Rank() > idx + 1)
               offset_vi =
                   offset_vi * shape.TrimDims(idx + 1).ElementCountValue();
@@ -208,23 +221,51 @@ const std::string CCCodeGen::ExprSTR(AST::ptr<AST::Node> e) const {
             if (!sbe::ceq(offset_vi, sbe::nu(0)))
               oss << " + " << ValueSTR(offset_vi);
             ++idx;
+          } else {
+            if (shape.Rank() > idx + 1) {
+              auto stride = shape.TrimDims(idx + 1).ElementCountValue();
+              oss << " + (" << ExprSTR(item) << ") * " << ValueSTR(stride);
+            } else {
+              oss << " + (" << ExprSTR(item) << ")";
+            }
+            ++idx;
           }
-        } else if (auto int_lit = AST::GetIntLiteral(*item)) {
-          offset_vi = sbe::nu(int_lit->Val());
-          if (shape.Rank() > idx + 1)
-            offset_vi = offset_vi * shape.TrimDims(idx + 1).ElementCountValue();
-          SimplifyExpression(offset_vi);
+        }
+      } else {
+        auto stride_at = [&](size_t i) -> ValueItem {
+          return i < strides.size() ? strides[i] : sbe::nu(1);
+        };
+        auto append_offset = [&](ValueItem offset_vi) {
+          offset_vi = SimplifyExpression(offset_vi);
           if (!sbe::ceq(offset_vi, sbe::nu(0)))
             oss << " + " << ValueSTR(offset_vi);
-          ++idx;
-        } else {
-          if (shape.Rank() > idx + 1) {
-            auto stride = shape.TrimDims(idx + 1).ElementCountValue();
-            oss << " + (" << ExprSTR(item) << ") * " << ValueSTR(stride);
+        };
+        size_t idx = 0;
+        for (auto item : da->GetIndices()) {
+          if (auto id_node = AST::GetIdentifier(item)) {
+            if (within_map.count(InScopeNameForRef(id_node->name)) &&
+                within_map.at(InScopeNameForRef(id_node->name)).size() > 1) {
+              auto ivs = within_map.at(InScopeNameForRef(id_node->name));
+              for (auto iv_itr = ivs.begin(); iv_itr != ivs.end(); ++iv_itr) {
+                append_offset(sbe::sym(*iv_itr) * stride_at(idx));
+                ++idx;
+              }
+            } else {
+              append_offset(sbe::sym(InScopeNameForRef(id_node->name)) *
+                            stride_at(idx));
+              ++idx;
+            }
+          } else if (auto int_lit = AST::GetIntLiteral(*item)) {
+            append_offset(sbe::nu(int_lit->Val()) * stride_at(idx));
+            ++idx;
           } else {
-            oss << " + (" << ExprSTR(item) << ")";
+            if (!sbe::ceq(stride_at(idx), sbe::nu(1)))
+              oss << " + (" << ExprSTR(item) << ") * "
+                  << ValueSTR(stride_at(idx));
+            else
+              oss << " + (" << ExprSTR(item) << ")";
+            ++idx;
           }
-          ++idx;
         }
       }
       oss << ")";
@@ -903,6 +944,36 @@ bool CCCodeGen::Visit(AST::FunctionDecl& n) {
   os << " {\n";
   IncrIndent();
 
+  std::set<std::string> bound_symbols;
+  for (auto& item : cgi.GetParameters(fname)) {
+    auto sty = dyn_cast<SpannedType>(item.type);
+    if (!sty) continue;
+    size_t dim_index = 0;
+    for (auto vi : sty->GetShape().Value()) {
+      if (auto vale = VISym(vi)) {
+        auto name = UnScopedName(*vale);
+        if (bound_symbols.insert(*vale).second) {
+          IndStream() << "auto &" << name << " = " << item.host_name
+                      << ".shape()[" << dim_index << "];\n";
+          ssm.MapHostSymbol(*vale, name);
+        }
+      }
+      ++dim_index;
+    }
+    size_t stride_index = 0;
+    for (auto vi : sty->GetStrides()) {
+      if (auto vale = VISym(vi)) {
+        auto name = UnScopedName(*vale);
+        if (bound_symbols.insert(*vale).second) {
+          IndStream() << "auto &" << name << " = " << item.host_name
+                      << ".stride()[" << stride_index << "];\n";
+          ssm.MapHostSymbol(*vale, name);
+        }
+      }
+      ++stride_index;
+    }
+  }
+
   EmitEntryAssertions(n.LOC());
 
   return true;
@@ -1127,6 +1198,61 @@ bool CCCodeGen::Visit(AST::DMA& n) {
   auto EmitCopy = [&]() {
     // A plain copy writes only the source-shaped prefix. Explicit .zfill
     // additionally clears the destination high side.
+    const bool dense_copy =
+        from_sty->GetShape().Rank() == to_sty->GetShape().Rank() &&
+        IsFlatContiguousLayout(from_sty->GetShape(), from_sty->GetStrides()) &&
+        IsFlatContiguousLayout(to_sty->GetShape(), to_sty->GetStrides());
+    if (!dense_copy &&
+        from_sty->GetShape().Rank() == to_sty->GetShape().Rank()) {
+      static int copy_id = 0;
+      const int id = copy_id++;
+      auto EmitStridedCopy = [&](const Shape& shape, const ValueList& f_strides,
+                                 const ValueList& t_strides, bool zero) {
+        const size_t rank = shape.Rank();
+        for (size_t d = 0; d < rank; ++d) {
+          IndStream() << "for (int __cpu_dma_i" << id << "_" << d << " = 0; "
+                      << "__cpu_dma_i" << id << "_" << d << " < "
+                      << ValueSTR(shape.ValueAt(d)) << "; ++__cpu_dma_i" << id
+                      << "_" << d << ") {\n";
+          IncrIndent();
+        }
+        auto MakeOffset = [&](const ValueList& strides) {
+          std::string offset;
+          for (size_t d = 0; d < rank; ++d) {
+            std::string term =
+                "__cpu_dma_i" + std::to_string(id) + "_" + std::to_string(d);
+            if (!sbe::ceq(strides.at(d), sbe::nu(1)))
+              term += " * " + ValueSTR(strides.at(d));
+            if (!offset.empty()) offset += " + ";
+            offset += term;
+          }
+          return offset.empty() ? std::string("0") : offset;
+        };
+        std::string rhs;
+        if (zero) {
+          rhs = "static_cast<" +
+                std::string(CCBaseTypeName(to_sty->ElementType())) + ">(0)";
+        } else {
+          rhs = "(" + from_expr + ")[" + MakeOffset(f_strides) + "]";
+        }
+        IndStream() << "(" << to_expr << ")[" << MakeOffset(t_strides)
+                    << "] = " << rhs << ";\n";
+        for (size_t d = rank; d-- > 0;) {
+          DecrIndent();
+          IndStream() << "}\n";
+        }
+      };
+      if (n.IsOOBZeroFill()) {
+        EmitStridedCopy(to_sty->GetShape(), to_sty->GetStrides(),
+                        to_sty->GetStrides(), true);
+      } else {
+        // Copy the source-shaped prefix, addressing both windows with their
+        // declared spans. Prefix copies assume equal rank and S <= D.
+        EmitStridedCopy(from_sty->GetShape(), from_sty->GetStrides(),
+                        to_sty->GetStrides(), false);
+      }
+      return;
+    }
     if (n.IsOOBZeroFill())
       IndStream() << "std::memset((void*)(" << to_expr << "), 0, "
                   << dest_size_expr << ");\n";

@@ -2083,6 +2083,32 @@ bool EarlySemantics::Visit(AST::Parameter& n) {
 
   auto nty = n.type->GetType()->Clone();
 
+  if (auto mds = dyn_cast<AST::MultiDimSpans>(n.type->mdspan_type)) {
+    if (mds->strides) {
+      if (n.GetAttr() != ParamAttr::GLOBAL_INPUT)
+        Error1(n.LOC(), "explicit span strides are only supported for global "
+                        "parameters.");
+      auto stride_mv = dyn_cast<AST::MultiValues>(mds->strides);
+      if (!stride_mv) {
+        Error1(mds->strides->LOC(), "explicit span strides must be a list of "
+                                    "integer expressions.");
+      } else if (mds->Rank() != stride_mv->Count()) {
+        Error1(mds->strides->LOC(), "explicit span stride count (" +
+                                        std::to_string(stride_mv->Count()) +
+                                        ") must match the span rank (" +
+                                        std::to_string(mds->Rank()) + ").");
+      } else {
+        for (auto& v : stride_mv->AllValues()) {
+          auto ty = NodeType(*v);
+          if (!isa<ScalarIntegerType>(ty) && !isa<NoValueType>(ty))
+            Error1(v->LOC(), "explicit span stride must be an integer "
+                             "expression, but got '" +
+                                 PSTR(ty) + "'.");
+        }
+      }
+    }
+  }
+
   if (n.GetAttr() == ParamAttr::GLOBAL_INPUT) {
     if (auto sty = dyn_cast<SpannedType>(nty))
       sty->SetStorage(Storage::GLOBAL);
@@ -4093,6 +4119,12 @@ bool EarlySemantics::Visit(AST::IfElseBlock& n) {
 
 bool EarlySemantics::Visit(AST::FunctionDecl& n) {
   TraceEachVisit(n);
+
+  if (n.ret_type)
+    if (auto mds = dyn_cast<AST::MultiDimSpans>(n.ret_type->mdspan_type);
+        mds && mds->strides)
+      Error1(mds->strides->LOC(), "explicit span strides are only supported "
+                                  "for global parameters.");
 
   if (n.ret_type->IsVoid())
     requires_return = false;

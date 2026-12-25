@@ -53,6 +53,24 @@ inline void VerboseDMA(std::ostringstream& os, const std::string& indent,
   os << ");\n";
 }
 
+// True when a layout is flat row-major over all non-singleton dimensions.
+// Singleton axes do not constrain their physical stride because their
+// coordinates are always zero; layouts like that still allow flat copies and
+// shape-based indexing.
+inline bool IsFlatContiguousLayout(const Shape& shape,
+                                   const ValueList& strides) {
+  if (!shape.IsValid() || shape.Rank() == 0 || strides.size() != shape.Rank())
+    return false;
+  ValueItem expected = sbe::nu(1);
+  for (size_t i = shape.Rank(); i-- > 0;) {
+    const auto& extent = shape.ValueAt(i);
+    if (sbe::ceq(extent, sbe::nu(1))) continue;
+    if (!sbe::ceq(strides[i], expected)) return false;
+    expected = (expected * extent)->Normalize();
+  }
+  return true;
+}
+
 inline const std::string LevelPred(ParallelLevel pl = ParallelLevel::BLOCK,
                                    int dim = -1) {
   switch (pl) {

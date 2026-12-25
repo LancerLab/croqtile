@@ -96,12 +96,29 @@ The syntax `a.view(extents).from(offsets)`:
   view's current strides, independent of any explicit strides declared by the
   new `view`.
 
+A source span may itself be strided, for example a `global` parameter declared
+with explicit strides. The source coordinates stay logical coordinates and are
+converted with the declared strides:
+
+```choreo
+__co__ void foo(global f32 [M, H, D : ROW_STRIDE, HEAD_STRIDE, 1] g_q,
+                s32 row, s32 head) {
+  parallel p by 1 {
+    local f32 [GROUP_SIZE, D] tile;
+    dma.copy g_q.view(GROUP_SIZE, D : ROW_STRIDE, 1)
+        .from(row, head, 0) => tile;
+  }
+}
+```
+
 `view` may change rank, for example `3D -> 2D` or `2D -> 3D`. The
 `.from(...)` offsets remain coordinates in the source view and therefore keep
 the source rank. When `view` changes rank and omits strides, the new shape
 uses dense row-major strides; this default is only allowed when the source
-view is contiguous. If the source view is not contiguous, specify the output
-strides explicitly with `.view(shape : strides)`.
+view is contiguous. If the source view is not contiguous (including a strided
+`global` source span), specify the output strides explicitly with
+`.view(shape : strides)`. `.sqz()` and `subspan` keep the source's physical
+strides, and source-coordinate window checks use those strides.
 
 The window is exact: the compiler never clips or pads a `view` automatically.
 For a same-rank view, every dimension must satisfy `offset_i >= 0`,

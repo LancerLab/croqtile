@@ -282,9 +282,9 @@ extern int yylex();
 %nterm <AST::ptr<AST::Call>> call_stmt
 %nterm <PBAttributes> pb_attribute
 %nterm <AST::DMAAsync> tdma_async
-%nterm <AST::ptr<AST::Node>> any_code device_code foreach_block apply_block simple_val signed_simple_val template_val int_or_id device_passable declaration statement assignment dma_stmt buffer_map_stmt mma_stmt frag_stmt vec_load_assignment vec_store_stmt wait_stmt trigger_stmt swap_stmt break_stmt continue_stmt yield_stmt asm_stmt intrinsic_decl range_expr param_mdspan_val chunkat_or_storage_or_select returnable span_init_val
+%nterm <AST::ptr<AST::Node>> any_code device_code foreach_block apply_block simple_val signed_simple_val template_val int_or_id device_passable declaration statement assignment dma_stmt buffer_map_stmt mma_stmt frag_stmt vec_load_assignment vec_store_stmt wait_stmt trigger_stmt swap_stmt break_stmt continue_stmt yield_stmt asm_stmt intrinsic_decl range_expr param_mdspan_val param_stride_val chunkat_or_storage_or_select returnable span_init_val
 %nterm <AST::ptr<AST::MultiNodes>> statements declarations assignments withins where_binds where_clause multi_decls named_spanned_decls named_fragment_decls spanned_decls named_scalar_decls scalar_decls named_event_decls event_decls stmts_block
-%nterm <AST::ptr<AST::MultiValues>> value_list g_value_list template_value_list param_mdspan_list range_exprs iv_list id_list with_matchers device_passables template_params ids_list subscriptions data_indices suffix_exprs optional_array_dims step_list opt_step_list opt_stride_list at_list opt_at_list opt_from_list
+%nterm <AST::ptr<AST::MultiValues>> value_list g_value_list template_value_list param_mdspan_list param_stride_list opt_param_stride_list range_exprs iv_list id_list with_matchers device_passables template_params ids_list subscriptions data_indices suffix_exprs optional_array_dims step_list opt_step_list opt_stride_list at_list opt_at_list opt_from_list
 %nterm <std::pair<AST::ptr<AST::MultiValues>, AST::ptr<AST::MultiValues>>> shape_stride
 %nterm <AST::ptr<AST::Expr>> reduce_dst_expr s_expr g_expr template_value_expr mdspan_expr mdspan_operator mdspan_val_expr ids_expr bound_expr subscript_like_expr dataid_expr call_expr vec_index_expr vec_load_expr vec_fill_expr legacy_vec_load_expr ituple_derivation internal_sizeof_expr sizeof_expr frag_expr mma_exec_operand_expr opt_stream_bind vector_width_expr
 %nterm <std::string> vec_index_keyword
@@ -586,17 +586,21 @@ param_mdspan
     : MDSPAN LT NUM GT {
         $$ = AST::Make<AST::MultiDimSpans>(@2, "", $3);
       }
-    | LBRAKT param_mdspan_list RBRAKT {
+    | LBRAKT param_mdspan_list opt_param_stride_list RBRAKT {
         $$ = AST::Make<AST::MultiDimSpans>(@2, "", $2);
+        if ($3) $$->SetStrides($3);
       }
-    | LBRAKT LBRAKT param_mdspan_list RBRAKT RBRAKT  {
+    | LBRAKT LBRAKT param_mdspan_list opt_param_stride_list RBRAKT RBRAKT  {
         $$ = AST::Make<AST::MultiDimSpans>(@3, "", $3);
+        if ($4) $$->SetStrides($4);
       }
-    | MDSPAN LBRAKT param_mdspan_list RBRAKT {
+    | MDSPAN LBRAKT param_mdspan_list opt_param_stride_list RBRAKT {
         $$ = AST::Make<AST::MultiDimSpans>(@1, "", $3);
+        if ($4) $$->SetStrides($4);
       }
-    | MDSPAN LBRAKT LBRAKT param_mdspan_list RBRAKT RBRAKT {
+    | MDSPAN LBRAKT LBRAKT param_mdspan_list opt_param_stride_list RBRAKT RBRAKT {
         $$ = AST::Make<AST::MultiDimSpans>(@1, "", $4);
+        if ($5) $$->SetStrides($5);
       }
     ;
 
@@ -618,6 +622,35 @@ param_mdspan_val
     | IDENTIFIER {
         $$ = AST::Make<AST::Identifier>(@1, $1);
         if (!symtab.Exists($1)) // allows same dim name
+          symtab.AddSymbol($1, MakeIntegerType());
+      }
+    ;
+
+opt_param_stride_list
+    : COL param_stride_list {
+        $$ = $2;
+      }
+    | %empty { $$ = nullptr; }
+    ;
+
+param_stride_list
+    : param_stride_list COMMA param_stride_val {
+        $1->Append($3);
+        $$ = $1;
+      }
+    | param_stride_val {
+        $$ = AST::Make<AST::MultiValues>(@1);
+        $$->Append($1);
+      }
+    ;
+
+param_stride_val
+    : num_expr { $$ = $1; }
+    | MINUS NUM { $$ = AST::Make<AST::IntLiteral>(@1, -$2); }
+    | PLUS NUM { $$ = AST::Make<AST::IntLiteral>(@1, $2); }
+    | IDENTIFIER {
+        $$ = AST::Make<AST::Identifier>(@1, $1);
+        if (!symtab.Exists($1))
           symtab.AddSymbol($1, MakeIntegerType());
       }
     ;

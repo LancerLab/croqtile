@@ -2309,6 +2309,20 @@ bool CuteCodeGen::Visit(AST::FunctionDecl& n) {
       assert(!VIIsBop(vi) && "unexpected binary operation.");
       dim_index++;
     }
+    size_t stride_index = 0;
+    for (auto vi : sty->GetStrides()) {
+      if (auto vale = VISym(vi)) {
+        assert(PrefixedWith(*vale, "::" + fname + "::") &&
+               "unexpected symbolic stride name.");
+        auto stride_expr =
+            hp_name + ".stride()[" + std::to_string(stride_index) + "]";
+        if (symbolic_dimensions.count(*vale) == 0) {
+          symbolic_dimensions[*vale] = {stride_expr, hp_index, stride_index};
+          ssm.MapDeviceSymbol(*vale, UnScopedName(*vale));
+        }
+      }
+      stride_index++;
+    }
   };
 
   // Go through all the symbols appeared in cute host function, do:
@@ -10218,6 +10232,7 @@ void CuteCodeGen::EmitHostRuntimeCheck(const location& func_loc) {
     size_t para_ordinal;
     size_t dim;
     std::string elem_name;
+    bool is_stride;
   };
   std::map<std::string, std::vector<Entry>> ve_entries_map;
 
@@ -10251,8 +10266,28 @@ void CuteCodeGen::EmitHostRuntimeCheck(const location& func_loc) {
           }
         } else if (auto vale = VISym(vi))
           ve_entries_map[*vale].push_back(
-              {host_pindex + 1, dim_count, elem_name});
+              {host_pindex + 1, dim_count, elem_name, false});
         dim_count++;
+      }
+      size_t stride_count = 0;
+      for (auto vi : sty->GetStrides()) {
+        if (auto vale = VISym(vi)) {
+          bool shape_symbol = false;
+          for (auto si : sty->GetShape().Value())
+            if (auto ssym = VISym(si); ssym && *ssym == *vale) {
+              shape_symbol = true;
+              break;
+            }
+          // Dense spans derive outer strides from extent symbols. Those are
+          // already covered by the shape checks; only check explicit stride
+          // symbols that are independent of this span's own shape.
+          if (!shape_symbol)
+            ve_entries_map[*vale].push_back(
+                {host_pindex + 1, stride_count,
+                 name + ".stride()[" + std::to_string(stride_count) + "]",
+                 true});
+        }
+        stride_count++;
       }
     }
     host_pindex++;
@@ -10272,10 +10307,26 @@ void CuteCodeGen::EmitHostRuntimeCheck(const location& func_loc) {
       if (emit_checks) {
         hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
            << " == " << entry1.elem_name;
-        hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
-           << " parameter (dim: " << entry0.dim << ") and the "
-           << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
-           << ") are inconsistent.\");\n";
+        if (!entry0.is_stride && !entry1.is_stride) {
+          hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
+             << " parameter (dim: " << entry0.dim << ") and the "
+             << Ordinal(entry1.para_ordinal)
+             << " parameter (dim: " << entry1.dim
+             << ") are inconsistent.\");\n";
+        } else if (entry0.is_stride && entry1.is_stride) {
+          hs << ", \"The strides of the " << Ordinal(entry0.para_ordinal)
+             << " parameter (dim: " << entry0.dim << ") and the "
+             << Ordinal(entry1.para_ordinal)
+             << " parameter (dim: " << entry1.dim
+             << ") are inconsistent.\");\n";
+        } else {
+          hs << ", \"The shape and stride of the "
+             << Ordinal(entry0.para_ordinal)
+             << " parameter (dim: " << entry0.dim << ") and the "
+             << Ordinal(entry1.para_ordinal)
+             << " parameter (dim: " << entry1.dim
+             << ") are inconsistent.\");\n";
+        }
         ++stats.total;
         ++stats.shape_compat_total;
         ++stats.runtime_total;

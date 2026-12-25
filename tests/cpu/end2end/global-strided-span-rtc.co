@@ -1,0 +1,34 @@
+// REQUIRES: TARGET-CPU
+// RUN: set -o pipefail; choreo -t cc -gs %s | CHOREO_TEST_INDEX=0 bash -s -- --execute 2>&1 | FileCheck %s --check-prefix=VALID
+// RUN: set -o pipefail; choreo -t cc -gs %s | CHOREO_TEST_INDEX=1 not bash -s -- --execute 2>&1 | FileCheck %s --check-prefix=STRIDE
+// RUN: set -o pipefail; choreo -t cc -gs %s | CHOREO_TEST_INDEX=2 not bash -s -- --execute 2>&1 | FileCheck %s --check-prefix=WINDOW
+
+#include "choreo.h"
+#include <cstdio>
+#include <cstdlib>
+
+__co__ void strided_rtc(global f32 [2, 2, 2 : RS, 2, 1] q, s32 row) {
+  parallel p by 1 {
+    local f32 [1, 2] l;
+    dma.copy q.view(1, 2 : RS, 1).from(row, 0, 0) => l;
+  }
+}
+
+int main() {
+  int mode = std::atoi(std::getenv("CHOREO_TEST_INDEX"));
+  float storage[32] = {};
+  size_t rs = 8;
+  int row = 0;
+  if (mode == 1) rs = 0;
+  if (mode == 2) row = 2;
+  auto q_sv = choreo::make_strided_spanview<3, choreo::f32>(
+      storage, {2, 2, 2}, {rs, 2, 1});
+  strided_rtc(q_sv, row);
+  if (mode != 0) return 1;
+  std::puts("strided rtc valid passed");
+  return 0;
+}
+
+// VALID: strided rtc valid passed
+// STRIDE: choreo runtime check failed: global span stride for dimension 0 must be positive
+// WINDOW: choreo runtime check failed: view access range
