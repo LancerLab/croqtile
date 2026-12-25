@@ -1,6 +1,7 @@
 #include "cc_codegen.hpp"
 #include "codegen_utils.hpp"
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -780,20 +781,29 @@ void CCCodeGen::EmitFuncDecl() {
   os << ")";
 }
 
-void CCCodeGen::EmitEntryAssertions() {
-  if (CCtx().DisableRuntimeCheck()) return;
+void CCCodeGen::EmitEntryAssertions(const location& func_loc) {
+  const bool emit_checks = !CCtx().DisableRuntimeCheck();
+  bool has_required_check = false;
 
   for (const auto& rc : FCtx(fname).GetRtChecks()) {
-    IndStream() << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs)) << " "
-                << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
-                << rc.message << ", " << rc.loc << "\");\n";
+    has_required_check = true;
+    if (emit_checks) {
+      IndStream() << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs))
+                  << " " << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
+                  << rc.message << ", " << rc.loc << "\");\n";
+    }
   }
 
   for (const auto& ar : FCtx(fname).GetAssertions(AssessType::ENTRY)) {
     if (!ar.enabled) continue;
-    IndStream() << "choreo::runtime_check(" << ValueSTR(ar.expr, true) << ", \""
-                << ar.message << ", " << ar.loc << "\");\n";
+    if (emit_checks) {
+      IndStream() << "choreo::runtime_check(" << ValueSTR(ar.expr, true)
+                  << ", \"" << ar.message << ", " << ar.loc << "\");\n";
+    }
   }
+  if (!emit_checks && has_required_check)
+    ReportSkippedRuntimeCheck(func_loc,
+                              "host runtime entry checks are required");
 }
 
 void CCCodeGen::BuildSiteAssertionMap() {
@@ -893,7 +903,7 @@ bool CCCodeGen::Visit(AST::FunctionDecl& n) {
   os << " {\n";
   IncrIndent();
 
-  EmitEntryAssertions();
+  EmitEntryAssertions(n.LOC());
 
   return true;
 }
@@ -1098,8 +1108,10 @@ bool CCCodeGen::Visit(AST::DMA& n) {
   auto from_ca = cast<AST::ChunkAt>(n.from);
   auto to_ca = cast<AST::ChunkAt>(n.to);
   auto from_sty = cast<SpannedType>(from_ca->GetType());
+  auto to_sty = cast<SpannedType>(to_ca->GetType());
 
   auto size_expr = UnScopedExpr(SizeExprOf(*from_sty, true));
+  auto dest_size_expr = UnScopedExpr(SizeExprOf(*to_sty, true));
 
   std::string from_expr = ExprSTR(n.from);
   std::string to_expr = ExprSTR(n.to);
@@ -1112,18 +1124,25 @@ bool CCCodeGen::Visit(AST::DMA& n) {
   }
 
   bool is_async = n.IsAsync();
+  auto EmitCopy = [&]() {
+    // A plain copy writes only the source-shaped prefix. Explicit .zfill
+    // additionally clears the destination high side.
+    if (n.IsOOBZeroFill())
+      IndStream() << "std::memset((void*)(" << to_expr << "), 0, "
+                  << dest_size_expr << ");\n";
+    IndStream() << "std::memcpy((void*)(" << to_expr << "), (const void*)("
+                << from_expr << "), " << size_expr << ");\n";
+  };
 
   if (is_async && !n.future.empty()) {
     IndStream() << "auto " << n.future
                 << " = std::async(std::launch::async, [&]() {\n";
     IncrIndent();
-    IndStream() << "std::memcpy((void*)(" << to_expr << "), (const void*)("
-                << from_expr << "), " << size_expr << ");\n";
+    EmitCopy();
     DecrIndent();
     IndStream() << "});\n";
   } else {
-    IndStream() << "std::memcpy((void*)(" << to_expr << "), (const void*)("
-                << from_expr << "), " << size_expr << ");\n";
+    EmitCopy();
   }
 
   return true;

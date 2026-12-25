@@ -7,3 +7,10 @@ __co__ void illegal_transp(s32 [2, 16] src) {
 }
 
 // CHECK: error: Type inconsistent between DMA 'from'(s32 mdspan<2> [2, 16]) with transpose: dims{1, 0} and 'to'(global s32 mdspan<2> [4, 8]) at the 1st dim.
+
+__co__ void illegal_transp_both_dims(s32 [2, 16] src, s32 [8, 4] dst) {
+  dma.transp<1, 0> src => dst;
+}
+
+// CHECK: error: Type inconsistent between DMA 'from'(s32 mdspan<2> [2, 16]) with transpose: dims{1, 0} and 'to'(s32 mdspan<2> [8, 4]) at the 1st dim.
+// CHECK: error: Type inconsistent between DMA 'from'(s32 mdspan<2> [2, 16]) with transpose: dims{1, 0} and 'to'(s32 mdspan<2> [8, 4]) at the 2nd dim.

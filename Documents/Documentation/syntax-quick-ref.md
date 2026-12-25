@@ -121,6 +121,7 @@ compatibility details.
 |--------|-------------|
 | `dma.copy src => dst` | Sync copy |
 | `dma.copy.async src => shared` | Async copy to storage |
+| `dma.copy.zfill src => dst` | Prefix copy with explicit zero-fill of the high side |
 | `dma.pad<low, high, mid, val> src => dst` | Pad during transfer; `mid` adds elements between adjacent source elements |
 | `dma.transp<perm> src => dst` | Transpose during transfer |
 | `dma.any` | Placeholder future |
@@ -227,3 +228,4 @@ compatibility details.
 | `--device-namespace=NS` | Wrap generated device kernels in `namespace NS` (empty = global) |
 | `--runtime-check=LEVEL` | Set assertion level (none/entry/low/medium/high/all) |
 | `--disable-runtime-check` | Disable all runtime assertions |
+| `--require-runtime-checks` | Reject builds where a required check is not enabled by the current RTC level |

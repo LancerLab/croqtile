@@ -22,14 +22,14 @@ __co__ void span_as_then_view(s32 [4, 8, 16] a) {
 // A second view.from uses the first view's strides for its origin.
 __co__ void view_from_chain(s32 [64, 32] a) {
   parallel p by 1 : block {
-    b = a.view(32, 16: 16, 2).from(10, 20)
+    b = a.view(32, 16: 16, 2).from(10, 12)
          .view(16, 4: 4, 1).from(2, 4);
   }
 }
-// First origin = 10 * 32 + 20 = 340.
+// First origin = 10 * 32 + 12 = 332.
 // Second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40.
-// Total = 380; second view strides [4, 1] do not affect its origin.
-// CHECK: auto b = (a.data() + 380);
+// Total = 372; second view strides [4, 1] do not affect its origin.
+// CHECK: auto b = (a.data() + 372);
 
 // An offset-less view still advances the parent strides for the next view.
 __co__ void view_without_from_then_view(s32 [64, 32] a) {

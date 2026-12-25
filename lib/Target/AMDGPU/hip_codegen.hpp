@@ -195,7 +195,7 @@ private:
 
   bool NeedDeviceFunc() const { return cgi.HasParallelBy(fname); }
 
-  void EmitHostRuntimeCheck();
+  void EmitHostRuntimeCheck(const location& func_loc);
 
   bool EnableLineDirective() const { return CCtx().GenDebugInfo(); }
   bool ShouldEmitLineDirective(AST::Node& n) const;
@@ -246,6 +246,7 @@ private:
   void EmitDMALoopHeader(ParallelLevel level, const std::string& count_expr);
   void EmitDMACopy(const HIPDMALoweringDecision& dec, ParallelLevel level,
                    const std::string& from_expr, const std::string& to_expr,
+                   const ptr<SpannedType>& from_sty,
                    const ptr<SpannedType>& to_sty);
   void EmitDMAPad(AST::DMA& n, const HIPDMALoweringDecision& dec,
                   const std::string& from_expr, const std::string& to_expr,

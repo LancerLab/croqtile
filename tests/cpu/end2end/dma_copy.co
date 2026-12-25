@@ -50,6 +50,34 @@ __co__ auto dma_copy_3d(s32 [4, 8, 16] input) {
   return output;
 }
 
+// --- Test 5: plain copy writes only the source-shaped prefix ---
+__co__ auto dma_copy_prefix(s32 [4] input, s32 [6] initial) {
+  s32 [6] output;
+
+  parallel by 1, by 1 {
+    shared s32 [6] buf;
+    dma.copy initial => buf;
+    dma.copy input => buf;
+    dma.copy buf => output;
+  }
+
+  return output;
+}
+
+// --- Test 6: explicit zfill clears the destination high side ---
+__co__ auto dma_copy_zfill(s32 [4] input, s32 [6] initial) {
+  s32 [6] output;
+
+  parallel by 1, by 1 {
+    shared s32 [6] buf;
+    dma.copy initial => buf;
+    dma.copy.zfill input => buf;
+    dma.copy buf => output;
+  }
+
+  return output;
+}
+
 int main() {
   {
     auto a = choreo::make_spandata<choreo::s32>(128);
@@ -104,9 +132,32 @@ int main() {
 
     std::cout << "Test copy_3d Passed" << std::endl;
   }
+  {
+    auto a = choreo::make_spandata<choreo::s32>(4);
+    for (size_t i = 0; i < 4; ++i) a[i] = static_cast<choreo::s32>(i + 10);
+    auto initial = choreo::make_spandata<choreo::s32>(6);
+    for (size_t i = 0; i < 6; ++i)
+      initial[i] = static_cast<choreo::s32>(100 + i);
+
+    auto prefix = dma_copy_prefix(a.view(), initial.view());
+    for (size_t i = 0; i < 6; ++i) {
+      int expected = i < 4 ? 10 + static_cast<int>(i) : 100 + static_cast<int>(i);
+      choreo::choreo_assert(prefix[i] == expected,
+                            "copy prefix must preserve the high side");
+    }
+
+    auto zfilled = dma_copy_zfill(a.view(), initial.view());
+    for (size_t i = 0; i < 6; ++i) {
+      int expected = i < 4 ? 10 + static_cast<int>(i) : 0;
+      choreo::choreo_assert(zfilled[i] == expected,
+                            "zfill must clear the high side");
+    }
+    std::cout << "Test prefix and zfill Passed" << std::endl;
+  }
 }
 
 // CHECK: Test copy_sync_1d Passed
 // CHECK: Test copy_async Passed
 // CHECK: Test copy_2d Passed
 // CHECK: Test copy_3d Passed
+// CHECK: Test prefix and zfill Passed

@@ -356,12 +356,14 @@ void SOP::Reshape::accept(Visitor& v) { newspan->accept(v); }
 void SOP::Squeeze::accept(Visitor&) {}
 
 void ChunkAt::accept(Choreo::Visitor& v) {
+  v.BeforeVisit(*this);
   // handle span_as
   if (sa) sa->accept(v);
   // indices seems to be always present, check the size.
   if (indices && indices->Count() > 0) indices->accept(v);
   // note: visit the spanned_operations inside
   v.Visit(*this);
+  v.AfterVisit(*this);
 }
 
 void Select::accept(Choreo::Visitor& v) {

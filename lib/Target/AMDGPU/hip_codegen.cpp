@@ -768,9 +768,10 @@ void HIPCodeGen::EmitHostFuncDecl(std::ostringstream& os) {
   os << ")";
 }
 
-void HIPCodeGen::EmitHostRuntimeCheck() {
-  if (CCtx().DisableRuntimeCheck()) return;
+void HIPCodeGen::EmitHostRuntimeCheck(const location& func_loc) {
   if (cgi.ParameterCount(fname) == 0) return;
+  const bool emit_checks = !CCtx().DisableRuntimeCheck();
+  bool has_required_check = false;
 
   struct Entry {
     size_t para_ordinal;
@@ -788,12 +789,15 @@ void HIPCodeGen::EmitHostRuntimeCheck() {
       for (auto vi : sty->GetShape().Value()) {
         auto elem_name = name + ".shape()[" + std::to_string(dim_count) + "]";
         if (auto vale = VIInt(vi)) {
-          hs << h_indent << "choreo::runtime_check(" << elem_name
-             << " == " << *vale;
-          hs << ", \"shape inconsistent on the " << Ordinal(host_pindex + 1)
-             << " parameter (\'" << name << "\', dim: " << dim_count
-             << "): expect: " << *vale << ", but got \" + std::to_string("
-             << elem_name << ") + \".\");\n";
+          has_required_check = true;
+          if (emit_checks) {
+            hs << h_indent << "choreo::runtime_check(" << elem_name
+               << " == " << *vale;
+            hs << ", \"shape inconsistent on the " << Ordinal(host_pindex + 1)
+               << " parameter (\'" << name << "\', dim: " << dim_count
+               << "): expect: " << *vale << ", but got \" + std::to_string("
+               << elem_name << ") + \".\");\n";
+          }
         } else if (auto vale = VISym(vi))
           ve_entries_map[*vale].push_back(
               {host_pindex + 1, dim_count, elem_name});
@@ -807,22 +811,32 @@ void HIPCodeGen::EmitHostRuntimeCheck() {
     for (size_t i = 1; i < entries.size(); ++i) {
       auto& entry0 = entries[i - 1];
       auto& entry1 = entries[i];
-      hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
-         << " == " << entry1.elem_name;
-      hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
-         << " parameter (dim: " << entry0.dim << ") and the "
-         << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
-         << ") are inconsistent.\");\n";
+      has_required_check = true;
+      if (emit_checks) {
+        hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
+           << " == " << entry1.elem_name;
+        hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
+           << " parameter (dim: " << entry0.dim << ") and the "
+           << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
+           << ") are inconsistent.\");\n";
+      }
     }
   }
 
-  hs << "\n";
+  if (emit_checks) hs << "\n";
 
   for (const auto& rc : FCtx(fname).GetRtChecks()) {
-    hs << h_indent << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs))
-       << " " << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
-       << rc.message << ", " << rc.loc << "\");\n";
+    has_required_check = true;
+    if (emit_checks) {
+      hs << h_indent << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs))
+         << " " << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
+         << rc.message << ", " << rc.loc << "\");\n";
+    }
   }
+  if (!emit_checks && has_required_check)
+    ReportSkippedRuntimeCheck(
+        func_loc,
+        "host parameter shape or consistency runtime checks are required");
 }
 
 bool HIPCodeGen::Visit(AST::FunctionDecl& n) {
@@ -875,7 +889,7 @@ bool HIPCodeGen::Visit(AST::FunctionDecl& n) {
     ssm.MapHostSymbol(item.first, UnScopedName(item.first));
   }
 
-  EmitHostRuntimeCheck();
+  EmitHostRuntimeCheck(n.LOC());
 
   if (NeedDeviceFunc()) {
     for (auto& item : GetChoreoFuncIns(cgi)) {
@@ -1250,7 +1264,7 @@ bool HIPCodeGen::Visit(AST::DMA& n) {
   } else if (dec->IsTranspose()) {
     EmitDMATranspose(n, *dec, from_expr, to_expr, from_sty, to_sty);
   } else {
-    EmitDMACopy(*dec, n.GetLevel(), from_expr, to_expr, to_sty);
+    EmitDMACopy(*dec, n.GetLevel(), from_expr, to_expr, from_sty, to_sty);
   }
 
   if (!is_async) ds << d_indent << "__syncthreads();\n";
@@ -1272,10 +1286,21 @@ void HIPCodeGen::EmitDMALoopHeader(ParallelLevel level,
 void HIPCodeGen::EmitDMACopy(const HIPDMALoweringDecision& dec,
                              ParallelLevel level, const std::string& from_expr,
                              const std::string& to_expr,
+                             const ptr<SpannedType>& from_sty,
                              const ptr<SpannedType>& to_sty) {
   auto bt_name = HIPNameBaseType(dec.elem_type);
-  auto elem_count = UnScopedSizeExpr(*to_sty) + " / sizeof(" + bt_name + ")";
-  EmitDMALoopHeader(level, elem_count);
+  auto to_size_expr = UnScopedSizeExpr(*to_sty);
+  auto from_size_expr = UnScopedSizeExpr(*from_sty);
+  if (dec.is_zfill) {
+    EmitDMALoopHeader(level, to_size_expr + " / sizeof(" + bt_name + ")");
+    ds << d_indent << "  ((" << bt_name << "*)" << to_expr << ")[__i] = ("
+       << bt_name << ")0;\n";
+    ds << d_indent << "}\n";
+    ds << d_indent << "__syncthreads();\n";
+  }
+  // A plain copy writes only the source-shaped prefix; the destination high
+  // side remains untouched.
+  EmitDMALoopHeader(level, from_size_expr + " / sizeof(" + bt_name + ")");
   ds << d_indent << "  ((" << bt_name << "*)" << to_expr << ")[__i] = "
      << "((" << bt_name << "*)" << from_expr << ")[__i];\n";
   ds << d_indent << "}\n";
@@ -2620,8 +2645,8 @@ void HIPCodeGen::EmitFixedHostHead() {
 #define __CHOREO_TARGET_AMDGPU__ 1
 #include "choreo.h"
 
-#include <hip/hip_runtime.h>
 #include <hip/hip_cooperative_groups.h>
+#include <hip/hip_runtime.h>
 
 )";
   code_segments.push_back(oss.str());

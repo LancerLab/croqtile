@@ -84,7 +84,8 @@ Croqtile provides several DMA operation types. The `dma.copy` implementation may
 
 | Operation | Description | Configuration |
 |-----------|-------------|---------------|
-| `dma.copy` | Flat memory copy | (none) |
+| `dma.copy` | Flat memory copy of the source-shaped prefix; high side untouched when `S < D` | (none) |
+| `dma.copy.zfill` | Copy the source-shaped prefix and zero-fill the destination high side | (none) |
 | `dma.pad` | Pad shaped data during transfer | `<low, high, mid, pad_value>` |
 | `dma.transp` | Transpose dimensions during transfer | `<perm>` |
 
@@ -179,20 +180,38 @@ See [Multi-Buffering Patterns](dma-advanced.md) for the full pattern.
 
 For every dimension, let `S` be the selected source extent and `D` the
 destination logical extent (the declared symbol shape or the destination
-tile/window shape). `dma.copy` and `dma.pad` follow the same padding rule:
+tile/window shape). Both source and destination windows must fit their immediate
+parent buffers; window bounds are checked statically when possible and through
+runtime checks otherwise. The compiler does not silently clip or pad a window.
+
+`dma.copy` always copies only the selected source shape:
 
 - `0 <= S <= D` is required in every dimension. `S > D` is an error: a
-  compile-time error when statically provable, otherwise a runtime shape check.
-  The compiler never silently truncates a transfer.
-- `S == D` copies directly.
-- `S < D` fills the unmatched high-side region with the pad value. `dma.copy` is
-  shorthand for `dma.pad<low = 0, high = D - S, mid = 0, pad_value = 0>`. This
-  applies uniformly to declared-symbol destinations and tiled destinations.
+  compile-time error when statically provable, otherwise a runtime check.
+- `S == D` copies the full destination window.
+- `S < D` writes only the first `S` logical positions in each dimension; the
+  destination high side `[S, D)` is left untouched. It is a prefix write, not a
+  zero fill.
 - A destination inferred from a storage keyword (for example `=> shared`) takes
-  its shape from the source expression, so `D == S` and no padding is added.
-- When a destination tile's logical extent `D` exceeds the runtime extent `P`
-  of its backing parent buffer, the DTE descriptor bounded by the parent buffer
-  clips the write to `P`. Padding never writes outside the parent buffer.
+  its shape from the source expression, so `D == S` and there is no unmatched
+  region.
+- `dma.copy.zfill` is the explicit zero-fill form. It accepts the same
+  `S <= D` rule, copies the source-shaped prefix, and fills the destination
+  high side `[S, D)` with zero. `S > D` is an error.
+
+`dma.pad` has its own explicit shape contract:
+
+```text
+D_i = S_i + pad_low_i + pad_high_i + (S_i - 1) * pad_mid_i
+```
+
+The compiler uses the user-declared `pad_low`, `pad_high`, and `pad_mid`
+values unchanged. These extents must be nonnegative, and the shape equation is
+checked statically when possible or through runtime checks when dynamic pad
+extents or destination shapes are used. The compiler does not recompute the
+destination extent, source extent, or padding from the destination parent
+buffer. A destination window that does not fit its parent is diagnosed rather
+than clipped.
 
 On targets whose padded DTE operation has no destination-offset argument
 (`pad`/`slice_pad`), a padded destination tile must be contiguous:
@@ -201,5 +220,7 @@ On targets whose padded DTE operation has no destination-offset argument
 - a provably non-contiguous destination is a compile-time error; pad into a
   separate contiguous buffer and then `dma.copy` to the destination window;
 - a destination whose contiguity depends on runtime shape/strides emits a
-  runtime contiguity check. If runtime checks are disabled, an unproven layout
-  is rejected at compile time instead of generating an unchecked transfer.
+  runtime contiguity check when the selected `-rtc` level covers device-side
+  checks. Otherwise the compiler reports the unchecked precondition; pass
+  `--require-runtime-checks` to reject such builds, and use `-rtc=all` for
+  verification.

@@ -534,16 +534,16 @@ __co__ void test_sqz_mid_span_as(f32 [10, 9, 8] a) {
 // ---------------------------------------------------------------------------
 __co__ void test_view_from_chain(f32 [64, 32] a) {
   parallel p by 1 : block {
-    b = a.view(32, 16: 16, 2).from(10, 20)
+    b = a.view(32, 16: 16, 2).from(10, 12)
          .view(16, 4: 4, 1).from(2, 4);
   }
 }
-// first origin = 10 * 32 + 20 * 1 = 340
-// second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40
-// total = 380; the second view's strides [4, 1] do not affect its origin.
-// CHECK-LABEL: __global__{{.*}}test_view_from_chain
-// CHECK: auto b = (a + 380);
 
+// first origin = 10 * 32 + 12 * 1 = 332
+// second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40
+// total = 372; the second view's strides [4, 1] do not affect its origin.
+// CHECK-LABEL: __global__{{.*}}test_view_from_chain
+// CHECK: auto b = (a + 372);
 // ---------------------------------------------------------------------------
 // 33. Offset-less view still advances the parent strides for a later view
 // ---------------------------------------------------------------------------
@@ -557,7 +557,7 @@ __co__ void test_view_without_from_then_view(f32 [64, 32] a) {
 // CHECK-LABEL: __global__{{.*}}test_view_without_from_then_view
 // CHECK: auto b = (a + 40);
 
-__co__ void gpu_rank_3d_to_2d(f32 [2,3,4] a, f32 [6,4] out) {
+__co__ void gpu_rank_3d_to_2d(f32 [4,3,4] a, f32 [6,4] out) {
   parallel p by 1 : block {
     shared f32[6,4] s;
     dma.copy a.view(6,4).from(1,0,0) => s;
@@ -569,7 +569,19 @@ __co__ void gpu_rank_3d_to_2d(f32 [2,3,4] a, f32 [6,4] out) {
 // CHECK: auto __stride{{[0-9]+}}_a = cute::make_stride(cute::Int<4>{}, cute::Int<1>{});
 // CHECK: cute::make_gmem_ptr<float>((float*)a + 12)
 
-__co__ void gpu_rank_2d_to_3d(f32 [6,4] a, f32 [2,3,4] out) {
+// Plain dma.copy with a dynamic source prefix into a larger static tile must
+// predicate by the source view extent, not by the larger parent buffer.
+__co__ void gpu_prefix_dynamic_source(f32 [M, 32] a, int valid) {
+  parallel p by 1 : block
+    parallel q by 32 : thread {
+      shared f32 [16, 32] buf;
+      dma.copy a.view(valid, 32).from(0, 0) => buf.subspan(16, 32);
+    }
+}
+// CHECK-LABEL: __global__ void __choreo_device_gpu_prefix_dynamic_source
+// CHECK: choreo::tiled_copy<{{.*}}, false, true, false>(__tensor{{[0-9]+}}_a, __tensor{{[0-9]+}}_buf, [&](const auto& __coord) { return cute::elem_less(__coord, cute::make_shape(valid, cute::Int<32>{})); });
+
+__co__ void gpu_rank_2d_to_3d(f32 [8,4] a, f32 [2,3,4] out) {
   parallel p by 1 : block {
     shared f32[2,3,4] s;
     dma.copy a.view(2,3,4).from(0,1) => s;

@@ -59,6 +59,7 @@ struct HIPDMALoweringDecision {
   std::string operation;
   bool is_async = false;
   bool has_future = false;
+  bool is_zfill = false;
 
   BaseType elem_type = BaseType::UNKNOWN;
   int rank = -1;

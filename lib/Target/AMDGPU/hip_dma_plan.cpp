@@ -12,6 +12,7 @@ bool HIPDMAPlan::Visit(AST::DMA& n) {
   dec.operation = n.operation;
   dec.is_async = n.IsAsync();
   dec.has_future = !n.future.empty();
+  dec.is_zfill = n.IsOOBZeroFill();
 
   auto from_sty = GetSpannedType(NodeType(*n.GetFrom()));
   auto to_sty = GetSpannedType(NodeType(*n.GetTo()));

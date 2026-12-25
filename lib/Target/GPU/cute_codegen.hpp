@@ -445,10 +445,10 @@ private:
   void EmitScript(std::ostream& os, const std::string& exe_fn = "");
   bool CompileWithScript(const std::string&);
 
-  void EmitHostRuntimeCheck();
+  void EmitHostRuntimeCheck(const location& func_loc);
   void EmitDeviceVirtualIndices(AST::ParallelBy*);
   // emit mem reuse script for each device function.
-  void EmitMemReuse(const std::string& dev_func_name);
+  void EmitMemReuse(const std::string& dev_func_name, const location& func_loc);
   void EmitCudaFree();
   void EmitDebugSpannedRTTI(std::ostringstream& os, const std::string& indent,
                             const std::string& sym, const ptr<SpannedType>& sty,

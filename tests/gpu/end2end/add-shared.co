@@ -19,7 +19,9 @@ __co__ s32 [6, 17, 64] ele_add(s32 [6, 17, 64] lhs, s32 [6, 17, 64] rhs) {
         foreach y in X
           buffer.at(0, y, q) = lhs_s.at(0, y, q) + rhs_s.at(0, y, q);
 
-      dma.copy buffer => output.view(1, X, _).from(p, 3*x, 0);
+      // A plain copy moves the source-shaped window and requires S <= D;
+      // the shape-compatibility runtime check guards the dynamic case.
+      dma.copy buffer.view(1, X, _) => output.view(1, X, _).from(p, 3*x, 0);
     }
   }
   return output;

@@ -376,6 +376,23 @@ public:
     ShowSourceLocation(loc);
   }
 
+  // Report a correctness precondition whose runtime check is not emitted at
+  // the current -rtc level. Strict builds reject the compilation instead of
+  // silently accepting an unchecked precondition.
+  void ReportSkippedRuntimeCheck(const location& loc,
+                                 const std::string& requirement) const {
+    std::string msg = requirement +
+                      "; the required runtime check is not enabled by the "
+                      "current -rtc level";
+    if (CCtx().RequireRuntimeChecks()) {
+      Error1(loc,
+             msg + " (strict runtime-check mode requires --runtime-check=all)");
+    } else {
+      Warning(loc, msg + " (use --runtime-check=all to enable it, or "
+                         "--require-runtime-checks to reject this build)");
+    }
+  }
+
   void Note(const location& loc, const std::string& message) const {
     if (CCtx().InhibitWarning()) return;
     errs() << loc << ": " << ((should_use_colors()) ? color_blue : "")

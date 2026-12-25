@@ -54,7 +54,7 @@ private:
   /// After all definitions have been collected during the traversal, hoist
   /// eligible assertions for the current function.
   void HoistAssertions(AST::ChoreoFunction*);
-  void EstimateAssertions();
+  void EstimateAssertions(AST::ChoreoFunction* fnode);
 
   AST::Node* FirstStmtOf(AST::Block* stmts) const;
   size_t EstimateLoopTripCount(AST::Node* n) const;

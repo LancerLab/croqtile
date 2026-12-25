@@ -475,7 +475,6 @@ public:
         CheckDimSize(f_shape, idx, "<", 1 << 24, *n.GetFrom(), &n);
       for (size_t idx = 0; idx < t_rank; ++idx)
         CheckDimSize(t_shape, idx, "<", 1 << 24, *n.GetTo(), &n);
-      // TODO: check for auto padding
     }
 
     // deslice

@@ -114,7 +114,7 @@ protected:
   virtual bool CompileWithScript(const std::string& action);
 
   void EmitFuncDecl();
-  void EmitEntryAssertions();
+  void EmitEntryAssertions(const location& func_loc);
   void BuildSiteAssertionMap();
   void EmitPreSiteAssertions(AST::Node& n);
   void EmitPostSiteAssertions(AST::Node& n);

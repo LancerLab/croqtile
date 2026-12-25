@@ -78,7 +78,20 @@ The `--runtime-check` (`-rtc`) flag controls which assertions are emitted and at
 
 The default (`entry`) is the right choice for production: catches the most common shape errors at function entry with zero device overhead.
 
-Use `--runtime-check=all` during development and debugging to catch errors as close to their origin as possible.
+Use `--runtime-check=all` during development, CI, and operator verification
+to catch errors as close to their origin as possible.
+
+RTC levels only control check coverage; they never change the data semantics
+of an explicit DMA or view window. When a required correctness check is not
+enabled by the selected level (including target-lowering checks such as
+contiguity requirements), the compiler reports the unchecked precondition
+instead of silently treating it as proved. Pass `--require-runtime-checks` to
+turn any such skipped necessary check into a compile error; use it together
+with `--runtime-check=all` for strict verification builds:
+
+```bash
+./choreo --runtime-check=all --require-runtime-checks program.co
+```
 
 ## Compiler-Generated Assertions
 

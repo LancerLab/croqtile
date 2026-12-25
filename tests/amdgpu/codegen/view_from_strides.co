@@ -24,15 +24,15 @@ __co__ void span_as_then_view(s32 [4, 8, 16] a) {
 // A second view.from uses the first view's strides for its origin.
 __co__ void view_from_chain(s32 [64, 32] a) {
   parallel p by 1 : block {
-    b = a.view(32, 16: 16, 2).from(10, 20)
+    b = a.view(32, 16: 16, 2).from(10, 12)
          .view(16, 4: 4, 1).from(2, 4);
   }
 }
-// First origin = 10 * 32 + 20 = 340.
+// First origin = 10 * 32 + 12 = 332.
 // Second origin uses first view strides [16, 2]: 2 * 16 + 4 * 2 = 40.
-// Total = 380; second view strides [4, 1] do not affect its origin.
+// Total = 372; second view strides [4, 1] do not affect its origin.
 // CHECK-LABEL: __global__ void __choreo_device_view_from_chain
-// CHECK: b = ((int*)(a) + 380);
+// CHECK: b = ((int*)(a) + 372);
 
 // An offset-less view still advances the parent strides for the next view.
 __co__ void view_without_from_then_view(s32 [64, 32] a) {
@@ -44,7 +44,7 @@ __co__ void view_without_from_then_view(s32 [64, 32] a) {
 // CHECK-LABEL: __global__ void __choreo_device_view_without_from_then_view
 // CHECK: b = ((int*)(a) + 40);
 
-__co__ void rank_3d_to_2d(s32 [2,3,4] a) {
+__co__ void rank_3d_to_2d(s32 [4,3,4] a) {
   parallel p by 1 : block {
     b = a.view(6,4).from(1,0,0);
   }
@@ -52,7 +52,7 @@ __co__ void rank_3d_to_2d(s32 [2,3,4] a) {
 // CHECK-LABEL: __global__ void __choreo_device_rank_3d_to_2d
 // CHECK: b = ((int*)(a) + 12);
 
-__co__ void rank_2d_to_3d(s32 [6,4] a) {
+__co__ void rank_2d_to_3d(s32 [8,4] a) {
   parallel p by 1 : block {
     b = a.view(2,3,4).from(0,1);
   }

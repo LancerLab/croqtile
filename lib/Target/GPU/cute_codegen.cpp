@@ -2358,7 +2358,7 @@ bool CuteCodeGen::Visit(AST::FunctionDecl& n) {
   }
 
   // emit the runtime checks
-  EmitHostRuntimeCheck();
+  EmitHostRuntimeCheck(n.LOC());
 
   if (EnableDebugTypeRTTI()) {
     for (auto& item : GetChoreoFuncIns(cgi)) {
@@ -2434,9 +2434,10 @@ const std::string CuteCodeGen::VectorTypeSTR(const ptr<Type>& ty) const {
   auto vty = dyn_cast<VectorType>(ty);
   assert(vty && "expecting a vector type.");
   auto lanes = std::to_string(vty->ElemCount());
-  if (vty->ElemType() == BaseType::BOOL) return "choreo::vec::mask<" + lanes + ">";
-  return std::string("choreo::vec::simd<") + NameBaseType(vty->ElemType()) + ", " +
-         lanes + ">";
+  if (vty->ElemType() == BaseType::BOOL)
+    return "choreo::vec::mask<" + lanes + ">";
+  return std::string("choreo::vec::simd<") + NameBaseType(vty->ElemType()) +
+         ", " + lanes + ">";
 }
 
 std::string CuteCodeGen::VectorLaneIndexSTR(const ptr<AST::Node>& index,
@@ -2527,9 +2528,9 @@ bool CuteCodeGen::Visit(AST::VectorMemory& n) {
   if (!IsActualVectorType(value_ty))
     value = "choreo::vec::splat<" + std::string(NameBaseType(elem_ty)) + ", " +
             std::to_string(lanes) + ">(" + value + ")";
-  ds << d_indent << "choreo::vec::native_store<" << NameBaseType(elem_ty) << ", "
-     << lanes << ">(" << VectorMemoryAddressSTR(*address, 0) << ", " << value
-     << ");\n";
+  ds << d_indent << "choreo::vec::native_store<" << NameBaseType(elem_ty)
+     << ", " << lanes << ">(" << VectorMemoryAddressSTR(*address, 0) << ", "
+     << value << ");\n";
   return true;
 }
 
@@ -3745,7 +3746,7 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
     ValueItem ring_start = sbe::nu(0);
     ValueItem ring_size = sbe::nu(0);
 
-    EmitMemReuse(SSTab().ScopeName());
+    EmitMemReuse(SSTab().ScopeName(), n.LOC());
 
     EmitTMAConfiguration(&n);
 
@@ -3924,9 +3925,8 @@ bool CuteCodeGen::Visit(AST::ParallelBy& n) {
         auto oname = UnScopedName(item.name);
         if (item.attr != ParamAttr::GLOBAL_INPUT && item.IsReference())
           hs << h_indent << "choreo::abend_true(cudaMemcpy(" << oname
-             << ".data(), " << oname + "__device"
-             << ", " << UnScopedSizeExpr(*item.type)
-             << ", cudaMemcpyDeviceToHost));\n";
+             << ".data(), " << oname + "__device" << ", "
+             << UnScopedSizeExpr(*item.type) << ", cudaMemcpyDeviceToHost));\n";
       }
     }
 
@@ -8758,9 +8758,9 @@ bool CuteCodeGen::Visit(AST::WithIn& n) {
     // tile before the loop starts); the foreach header shadows it.
     if (IsHost()) {
       hs << h_indent << "int __iv_" << iv_suffix << " = 0;\n";
-      updating_cgi.AddSymbolDetail(
-          fname, {InScopeName(m1->name), m1->GetType(), true, -1,
-                  ParamAttr::NONE, "", true});
+      updating_cgi.AddSymbolDetail(fname,
+                                   {InScopeName(m1->name), m1->GetType(), true,
+                                    -1, ParamAttr::NONE, "", true});
     } else {
       ds << d_indent << "int __iv_" << iv_suffix << " = 0;\n";
     }
@@ -9939,7 +9939,7 @@ bool CuteCodeGen::Visit(AST::WhileBlock& n) {
 
   IndStream() << "// while: " << n.LOC() << "\n";
   IndStream() << "while (" << StripOuterParens(ExprSTR(n.pred, IsHost()))
-               << ") {\n";
+              << ") {\n";
   IncrIndent();
 
   return true;
@@ -10208,10 +10208,11 @@ void CuteCodeGen::EmitDeviceVirtualIndices(AST::ParallelBy* pb) {
   }
 }
 
-void CuteCodeGen::EmitHostRuntimeCheck() {
-  if (CCtx().DisableRuntimeCheck()) return;
+void CuteCodeGen::EmitHostRuntimeCheck(const location& func_loc) {
   // check if the input shape is as declared in choreo
   if (cgi.ParameterCount(fname) == 0) return;
+  const bool emit_checks = !CCtx().DisableRuntimeCheck();
+  bool has_required_check = false;
 
   struct Entry {
     size_t para_ordinal;
@@ -10229,19 +10230,25 @@ void CuteCodeGen::EmitHostRuntimeCheck() {
       for (auto vi : sty->GetShape().Value()) {
         auto elem_name = name + ".shape()[" + std::to_string(dim_count) + "]";
         if (auto vale = VIInt(vi)) {
-          hs << h_indent << "choreo::runtime_check(" << elem_name
-             << " == " << *vale;
-          hs << ", \"shape inconsistent on the " << Ordinal(host_pindex + 1)
-             << " parameter (\'" << name << "\', dim: " << dim_count
-             << "): expect: " << *vale << ", but got \" + std::to_string("
-             << elem_name << ") + \".\");\n";
+          has_required_check = true;
+          if (emit_checks) {
+            hs << h_indent << "choreo::runtime_check(" << elem_name
+               << " == " << *vale;
+            hs << ", \"shape inconsistent on the " << Ordinal(host_pindex + 1)
+               << " parameter (\'" << name << "\', dim: " << dim_count
+               << "): expect: " << *vale << ", but got \" + std::to_string("
+               << elem_name << ") + \".\");\n";
+          }
         } else if (VIIsNil(vi)) {
-          hs << h_indent << "choreo::runtime_check(" << elem_name
-             << " == choreo::__inf__, \"must set 'choreo::__inf__' to the "
-                "unbounded dimension on the "
-             << Ordinal(host_pindex + 1) << " parameter (\'" << name
-             << "\', dim: " << dim_count << "): got \" + std::to_string("
-             << elem_name << ") + \".\");\n";
+          has_required_check = true;
+          if (emit_checks) {
+            hs << h_indent << "choreo::runtime_check(" << elem_name
+               << " == choreo::__inf__, \"must set 'choreo::__inf__' to the "
+                  "unbounded dimension on the "
+               << Ordinal(host_pindex + 1) << " parameter (\'" << name
+               << "\', dim: " << dim_count << "): got \" + std::to_string("
+               << elem_name << ") + \".\");\n";
+          }
         } else if (auto vale = VISym(vi))
           ve_entries_map[*vale].push_back(
               {host_pindex + 1, dim_count, elem_name});
@@ -10261,26 +10268,32 @@ void CuteCodeGen::EmitHostRuntimeCheck() {
     for (size_t i = 1; i < entries.size(); ++i) {
       auto& entry0 = entries[i - 1];
       auto& entry1 = entries[i];
-      hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
-         << " == " << entry1.elem_name;
-      hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
-         << " parameter (dim: " << entry0.dim << ") and the "
-         << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
-         << ") are inconsistent.\");\n";
-      ++stats.total;
-      ++stats.shape_compat_total;
-      ++stats.runtime_total;
-      ++stats.shape_compat_runtime;
-      ++stats.runtime_entry;
+      has_required_check = true;
+      if (emit_checks) {
+        hs << h_indent << "choreo::runtime_check(" << entry0.elem_name
+           << " == " << entry1.elem_name;
+        hs << ", \"The shapes of the " << Ordinal(entry0.para_ordinal)
+           << " parameter (dim: " << entry0.dim << ") and the "
+           << Ordinal(entry1.para_ordinal) << " parameter (dim: " << entry1.dim
+           << ") are inconsistent.\");\n";
+        ++stats.total;
+        ++stats.shape_compat_total;
+        ++stats.runtime_total;
+        ++stats.shape_compat_runtime;
+        ++stats.runtime_entry;
+      }
     }
   }
 
-  hs << "\n";
+  if (emit_checks) hs << "\n";
 
   for (const auto& rc : FCtx(fname).GetRtChecks()) {
-    hs << h_indent << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs))
-       << " " << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
-       << rc.message << ", " << rc.loc << "\");\n";
+    has_required_check = true;
+    if (emit_checks) {
+      hs << h_indent << "choreo::runtime_check(" << ValueSTR(sbe::sym(rc.lhs))
+         << " " << rc.op << " " << ValueSTR(sbe::sym(rc.rhs)) << ", \""
+         << rc.message << ", " << rc.loc << "\");\n";
+    }
   }
 
   // ENTRY assertions reference only function parameters / host-visible values
@@ -10288,9 +10301,16 @@ void CuteCodeGen::EmitHostRuntimeCheck() {
   // wrapper before the kernel launch.
   for (const auto& ar : FCtx(fname).GetAssertions(AssessType::ENTRY)) {
     if (!ar.enabled) continue;
-    hs << h_indent << "choreo::runtime_check(" << ValueSTR(ar.expr, true)
-       << ", \"" << ar.message << ", " << ar.loc << "\");\n";
+    if (emit_checks) {
+      hs << h_indent << "choreo::runtime_check(" << ValueSTR(ar.expr, true)
+         << ", \"" << ar.message << ", " << ar.loc << "\");\n";
+    }
   }
+
+  if (!emit_checks && has_required_check)
+    ReportSkippedRuntimeCheck(
+        func_loc,
+        "host parameter shape or consistency runtime checks are required");
 
   // USE_SITE and DEF_SITE assertions are emitted in device code (inside the
   // kernel) via EmitSiteAssertions, which is called from AfterVisitImpl during
@@ -10298,7 +10318,8 @@ void CuteCodeGen::EmitHostRuntimeCheck() {
   // values that only exist on the device side.
 }
 
-void CuteCodeGen::EmitMemReuse(const std::string& df_name) {
+void CuteCodeGen::EmitMemReuse(const std::string& df_name,
+                               const location& func_loc) {
   const auto& mri = FCtx(fname).GetDynMemReuseInfo(df_name);
   if (!mri) return;
   hs << h_indent << R"(// JIT memory reuse begin)"
@@ -10339,6 +10360,9 @@ void CuteCodeGen::EmitMemReuse(const std::string& df_name) {
          << ", the size of the initial " << STR(sto)
          << " spm should not exceed the memory usage limit " << mem_capacity
          << " bytes.\");\n";
+    else
+      ReportSkippedRuntimeCheck(
+          func_loc, "the dynamic memory-reuse capacity check is required");
     hs << h_indent << "unsigned long " << ie.offsets_name << "["
        << mri->infos[sto].offset_args.size() << "];"
        << "\n";
@@ -11443,8 +11467,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
     auto stride = vi->HasAffineArgs()
                       ? OpExprSTR(vi->Stride(), "", true, is_host)
                       : std::string("1");
-    return std::string("choreo::vec::iota<") + elem + ", " + lanes + ">(" + start +
-           ", " + stride + ")";
+    return std::string("choreo::vec::iota<") + elem + ", " + lanes + ">(" +
+           start + ", " + stride + ")";
   }
 
   if (auto id = dyn_cast<AST::Identifier>(e)) {
@@ -11705,8 +11729,8 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
       if (ce->IsForeignCast())
         choreo_unreachable(
             "foreign casts are not supported on explicit vectors.");
-      return std::string("choreo::vec::cast<") + NameBaseType(ce->ToType()) + ">(" +
-             OpExprSTR(ce->GetR(), "", true, is_host) + ")";
+      return std::string("choreo::vec::cast<") + NameBaseType(ce->ToType()) +
+             ">(" + OpExprSTR(ce->GetR(), "", true, is_host) + ")";
     }
     if (ce->IsForeignCast())
       return "((" + ce->ForeignType() + ")" +
@@ -11937,15 +11961,15 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
           auto value = OpExprSTR(arm, "", true, is_host);
           if (auto vty = dyn_cast<VectorType>(arm_ty)) {
             if (vty->ElemType() == result_elem) return value;
-            return std::string("choreo::vec::cast<") + NameBaseType(result_elem) +
-                   ">(" + value + ")";
+            return std::string("choreo::vec::cast<") +
+                   NameBaseType(result_elem) + ">(" + value + ")";
           }
-          return std::string("choreo::vec::splat<") + NameBaseType(result_elem) +
-                 ", " + lanes + ">(" + value + ")";
+          return std::string("choreo::vec::splat<") +
+                 NameBaseType(result_elem) + ", " + lanes + ">(" + value + ")";
         };
-        oss << "choreo::vec::select(" << OpExprSTR(expr->GetC(), "", true, is_host)
-            << ", " << ArmSTR(expr->GetL()) << ", " << ArmSTR(expr->GetR())
-            << ")";
+        oss << "choreo::vec::select("
+            << OpExprSTR(expr->GetC(), "", true, is_host) << ", "
+            << ArmSTR(expr->GetL()) << ", " << ArmSTR(expr->GetR()) << ")";
       } else {
         std::ostringstream res;
         res << OpExprSTR(expr->GetC(), "?", true, is_host) << " ? "
@@ -12018,8 +12042,9 @@ const std::string CuteCodeGen::CallSTR(AST::Call& n) const {
   if (n.IsArith()) {
     if (auto vty = dyn_cast<VectorType>(n.GetType())) {
       auto scalar_name = func_name(n.function->name);
-      auto result_type = "choreo::vec::simd<" + std::string(NameBaseType(vty->ElemType())) +
-                          ", " + std::to_string(vty->ElemCount()) + ">";
+      auto result_type = "choreo::vec::simd<" +
+                         std::string(NameBaseType(vty->ElemType())) + ", " +
+                         std::to_string(vty->ElemCount()) + ">";
       std::ostringstream lanes;
       lanes << "[](";
       for (size_t arg_index = 0; arg_index < n.GetArguments().size();
@@ -12035,8 +12060,7 @@ const std::string CuteCodeGen::CallSTR(AST::Call& n) const {
         for (auto& arg : n.GetArguments()) {
           if (arg_index) lanes << ", ";
           lanes << "a" << arg_index;
-          if (isa<VectorType>(NodeType(*arg)))
-            lanes << "[" << lane << "]";
+          if (isa<VectorType>(NodeType(*arg))) lanes << "[" << lane << "]";
           ++arg_index;
         }
         lanes << ")";

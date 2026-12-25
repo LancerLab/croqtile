@@ -174,7 +174,7 @@ bool AssertSite::AfterVisitImpl(AST::Node& n) {
     body_order = walk_order + 1;
   } else if (auto fn = dyn_cast<AST::ChoreoFunction>(&n)) {
     HoistAssertions(fn);
-    EstimateAssertions();
+    EstimateAssertions(fn);
   } else if (isa<AST::Parameter>(&n))
     allow_named_dim = false;
   return true;
@@ -238,16 +238,19 @@ bool AssertSite::Visit(AST::WithBlock& n) {
 }
 
 bool AssertSite::Visit(AST::RangeExpr& n) {
-  if (n.BoundIsMutated() && scope_map.count(&n)) {
-    // Record a barrier only if the IV is findable in the symbol table.
-    // Synthetic iteration variables (e.g. `foreach i in [K]` where `i`
-    // is a fresh name) are not registered and InScopeName would abort.
-    auto iv = n.GetRVName();
+  if (scopes.empty()) return true;
+  AST::Node* barrier_block = scopes.back();
+  // The loop-visible iteration variable changes on every loop step, so an
+  // assertion that reads it must stay inside the loop even when the range
+  // bounds themselves are unchanged. Record a barrier for the source range
+  // variable and for an explicit local iteration name when present.
+  auto RecordIVBarrier = [&](const std::string& iv) {
     std::string scoped_iv;
     std::string scope_name = scoped_symtab.ScopeName();
     while (true) {
       std::string candidate = scope_name + iv;
-      if (SymTab() && SymTab()->Exists(candidate)) {
+      if ((SymTab() && SymTab()->Exists(candidate)) ||
+          bv_map.count(candidate)) {
         scoped_iv = candidate;
         break;
       }
@@ -257,8 +260,16 @@ bool AssertSite::Visit(AST::RangeExpr& n) {
       if (prev == std::string::npos) break;
       scope_name = scope_name.substr(0, prev + 2);
     }
-    if (!scoped_iv.empty()) RecordBarrier(scoped_iv, scope_map[&n]);
-  }
+    if (scoped_iv.empty()) return;
+    auto it = bv_map.find(scoped_iv);
+    if (it != bv_map.end()) {
+      for (const auto& name : it->second) RecordBarrier(name, barrier_block);
+    } else {
+      RecordBarrier(scoped_iv, barrier_block);
+    }
+  };
+  RecordIVBarrier(n.GetRVName());
+  if (n.HasExplicitIV()) RecordIVBarrier(n.GetIVName());
   return true;
 }
 
@@ -316,6 +327,32 @@ void AssertSite::HoistAssertions(AST::ChoreoFunction* fnode) {
 
     // By default, no hoisting
     NodeSite hoisted{nullptr, 0};
+
+    // An assertion created inside a conditional branch, while-loop body, or
+    // inthreads guard must not be hoisted out of that guard, even when its
+    // predicate does not mention any symbol from the guard condition (for
+    // example a view-stride check inside `if (enabled)`). Keep it at the first
+    // statement of the guarded branch. Loop-range guards are handled by the
+    // iteration-variable barriers below so invariants can still hoist to the
+    // loop boundary.
+    for (AST::Node* cur = ar.node; scope_map.count(cur);) {
+      AST::Node* parent = scope_map.at(cur);
+      if (!parent || parent == cur) break;
+      ValueItem guard_pred = GetInvalidValueItem();
+      if (auto ie = dyn_cast<AST::IfElseBlock>(parent))
+        guard_pred = ie->GetIfScopePredicate();
+      else if (auto w = dyn_cast<AST::WhileBlock>(parent))
+        guard_pred = w->GetScopePredicate();
+      else if (auto it = dyn_cast<AST::InThreadsBlock>(parent))
+        guard_pred = it->GetScopePredicate();
+      if (IsValidValueItem(guard_pred) && !VIBool(guard_pred) &&
+          node_order.count(parent)) {
+        hoisted = NodeSite(parent, node_order[parent],
+                           AssertionEmitPosition::IN_BLOCK);
+        break;
+      }
+      cur = parent;
+    }
 
     // find the latest define sites for all referenced symbol
     for (const auto& vi : syms) {
@@ -448,13 +485,16 @@ void AssertSite::HoistAssertions(AST::ChoreoFunction* fnode) {
   }
 }
 
-void AssertSite::EstimateAssertions() {
+void AssertSite::EstimateAssertions(AST::ChoreoFunction* fnode) {
   auto& assessor = FCtx(fname).GetAssessor();
   auto& assertions =
       const_cast<std::vector<Assertion>&>(assessor.GetAssertions());
 
   using Site = std::tuple<AST::Node*, AssertionEmitPosition, AssessType>;
   std::map<Site, std::vector<const Assertion*>> checked;
+  size_t disabled_required = 0;
+  location first_disabled_loc = fnode ? fnode->LOC() : location();
+  bool have_first_disabled = false;
   for (auto& ar : assertions) {
     ar.estimated_cost = EstimateAssertionCost(ar.emit_node);
     ar.cost = CategorizeCost(ar.estimated_cost);
@@ -462,7 +502,14 @@ void AssertSite::EstimateAssertions() {
         IsEnabledAtThreshold(ar.cost, CCtx().RuntimeCheckCostThreshold());
     ar.duplicate = false;
     ar.duplicate_of = static_cast<size_t>(-1);
-    if (!ar.enabled) continue;
+    if (!ar.enabled) {
+      ++disabled_required;
+      if (!have_first_disabled) {
+        first_disabled_loc = ar.loc;
+        have_first_disabled = true;
+      }
+      continue;
+    }
 
     // Placement is final here. Checks at this exact site execute together,
     // without intervening assignments or control flow. Keep the first enabled
@@ -479,6 +526,21 @@ void AssertSite::EstimateAssertions() {
       }
     }
     if (!ar.duplicate) previous.push_back(&ar);
+  }
+
+  if (disabled_required > 0) {
+    std::string msg = std::to_string(disabled_required) +
+                      " runtime correctness check(s) are not enabled by the "
+                      "current -rtc level";
+    if (CCtx().DisableRuntimeCheck())
+      msg += "; runtime preconditions are the caller's responsibility "
+             "(use --show-assess to inspect)";
+    else
+      msg += "; use --runtime-check=all (or --show-assess to inspect)";
+    if (CCtx().RequireRuntimeChecks())
+      Error1(first_disabled_loc, msg);
+    else
+      Warning(first_disabled_loc, msg);
   }
 
   if (CCtx().ShowAssess()) PrintAssertionReport();

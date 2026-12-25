@@ -83,15 +83,13 @@ static TiledCopySearchResult SearchTiledConfig(size_t box_m, size_t box_n,
                                                size_t max_vf, size_t elem_bits,
                                                bool allow_pred);
 
-// Compare two shapes, returning true if they might differ at runtime.
-// Conservative: returns true (potential mismatch) if any dimension is dynamic.
+// Compare two shapes, returning true unless they are provably equal at every
+// dimension. Symbolically equal expressions are provably equal even when their
+// runtime values are unknown.
 static bool StaticShapeMismatch(const Shape& a, const Shape& b) {
   if (a.Rank() != b.Rank()) return true;
   for (size_t i = 0; i < a.Rank(); ++i) {
-    auto av = VIInt(a.ValueAt(i));
-    auto bv = VIInt(b.ValueAt(i));
-    if (!av || !bv) return true;
-    if (*av != *bv) return true;
+    if (!sbe::ceq(a.ValueAt(i), b.ValueAt(i))) return true;
   }
   return false;
 }
@@ -256,20 +254,6 @@ void DMAPlan::ResolveDMADecision(const AST::DMA& n,
         }
       }
     }
-
-    // TMA shape-mismatch: auto-enable zfill when source != dest.
-    Shape tma_effective_from = f_ca_shape;
-    if (n.operation == ".transp") {
-      auto tc = cast<TransposeConfig>(n.GetConfig())->dim_values;
-      tma_effective_from =
-          Shape(PermuteValueList(ShapeToValueList(f_ca_shape), tc));
-    }
-    const bool tma_is_pad = (n.operation == ".pad");
-    const bool tma_mismatch =
-        tma_is_pad ? false
-                   : StaticShapeMismatch(tma_effective_from, t_ca_shape);
-
-    if (tma_mismatch) { dec.is_zfill = true; }
 
     // Warn about S2G TMA with padded shared memory source.  TMA reads shared
     // memory contiguously (no stride support in hardware).  If the source
@@ -520,6 +504,11 @@ void DMAPlan::ResolveDMADecision(const AST::DMA& n,
       };
       if (n.operation == ".pad")
         return resolve_parent_dim(VIIsInt(f) ? f : t, t);
+      // A plain copy writes only the source-shaped prefix. Its dynamic loop
+      // bounds therefore follow the source extent so the destination high
+      // side is never touched. Explicit .zfill still covers the destination.
+      if (n.operation == ".copy" && !n.IsOOBZeroFill())
+        return resolve_parent_dim(f, t);
       return resolve_parent_dim(t, f);
     };
     auto dyn_m = pick_extent(0);
@@ -777,10 +766,10 @@ static TiledCopySearchResult SearchTiledConfig(size_t box_m, size_t box_n,
 
 // ---------------------------------------------------------------------------
 // dma prediction rules to avoid oob:
-// When source and dest shapes differ, compiler auto-enables zfill (zero-fill
-// out-of-bounds positions). When shapes match, compiler adds auto-mask to
-// avoid oob. These two rules are exclusive. The .zfill modifier is accepted
-// but deprecated -- the compiler always does the right thing automatically.
+// Zero-fill is only requested explicitly with .zfill. A plain copy with
+// source shape smaller than destination shape copies only the source-shaped
+// prefix; predication restricts writes without changing the destination high
+// side. The two behaviors are distinct and must not be selected at runtime.
 void DMAPlan::ResolvePrediction(const AST::DMA& n, DMALoweringDecision& dec,
                                 TiledCopyParams& param) const {
   auto from_ca = dyn_cast<AST::ChunkAt>(n.GetFrom().get());
@@ -800,7 +789,9 @@ void DMAPlan::ResolvePrediction(const AST::DMA& n, DMALoweringDecision& dec,
   const bool shape_mismatch =
       StaticShapeMismatch(effective_from, dec.to_ca_shape);
 
-  dec.is_zfill = shape_mismatch && !is_pad;
+  // Never auto-enable zfill from a shape mismatch. Respect only the explicit
+  // .zfill modifier (and keep .pad's own fill semantics).
+  dec.is_zfill = n.IsOOBZeroFill() && !is_pad;
 
   // For G2S the guard protects reads from the source (global) side.
   // For S2G the guard protects writes to the destination (global) side.
@@ -911,6 +902,8 @@ void DMAPlan::ResolvePrediction(const AST::DMA& n, DMALoweringDecision& dec,
     }
   }
 
+  if (shape_mismatch && !is_pad) full_tiles = false;
+
   if (full_tiles) {
     param.need_pred = false;
     param.prediction.clear();
@@ -921,6 +914,21 @@ void DMAPlan::ResolvePrediction(const AST::DMA& n, DMALoweringDecision& dec,
   ValueList prediction = {
       BuildPrediction(pred_outer[0], pred_offsets[0], param.box_shape[0]),
       BuildPrediction(pred_outer[1], pred_offsets[1], param.box_shape[1])};
+
+  // Plain copy with S < D writes only the source-shaped prefix; no zero fill.
+  // For G2S the source is the guard side, so bound the prediction by its
+  // view shape. This must also hold when the source extent is dynamic and the
+  // destination box is static. S2G already overrides with the source shape
+  // below.
+  if (shape_mismatch && !is_pad && !guard_on_dest) {
+    for (size_t i = 0; i < 2 && i < pred_inner.size(); ++i) {
+      if (i >= prediction.size()) break;
+      auto inner_v = VIInt(pred_inner[i]);
+      auto box_v = VIInt(param.box_shape[i]);
+      if (!inner_v || !box_v || *inner_v != *box_v)
+        prediction[i] = pred_inner[i];
+    }
+  }
 
   // For .pad, the prediction from outer_bounds may equal the box (because
   // outer = parent buffer which is >= box), but the actual data extent

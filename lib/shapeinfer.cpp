@@ -1671,6 +1671,14 @@ bool ShapeInference::Visit(AST::ChunkAt& n) {
       auto off = view_op->GetOffsets();
       auto strd = view_op->GetStrides();
       sbs_vns = vn.Flatten(GetValNo(*sbs));
+      // `_` in a view shape stands for the parent dimension at that position.
+      // Resolve the synthetic placeholder here so later passes (DMA planning,
+      // runtime checks) never see the internal __choreo_parent_dim__ symbol.
+      for (size_t index = 0; index < sbs_vns.size(); ++index) {
+        auto sbi = vn.GenValueItemFromValueNumber(sbs_vns[index]);
+        if (STR(sbi) == "::__choreo_parent_dim__" && index < cur_vns.size())
+          sbs_vns[index] = cur_vns[index];
+      }
       if (strd) strd_vns = vn.Flatten(GetValNo(*strd));
       if (off) off_vns = vn.Flatten(GetValNo(*off));
 

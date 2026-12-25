@@ -151,6 +151,10 @@ Option<bool> show_assess(
     "Print a report of all generated assessments after the hoisting pass: "
     "assessment inputs, final assertion sites, hoist locations, and "
     "runtime cost estimates.");
+Option<bool> require_runtime_checks(
+    OptionKind::User, "--require-runtime-checks", "", false,
+    "Reject correctness checks that the current -rtc level does not enable; "
+    "use with -rtc=all for strict verification builds.");
 Option<bool> trace_assess(OptionKind::Hidden, "--trace-assess", "-tass", false,
                           "Trace the assessment generation, resolution, and "
                           "corresoponding assertion site determination.");
@@ -647,6 +651,7 @@ bool CommandLine::Parse(int argc, char** argv) {
   }
 
   CCtx().SetShowAssess(show_assess.GetValue());
+  CCtx().SetRequireRuntimeChecks(require_runtime_checks.GetValue());
   CCtx().SetTraceAssess(trace_assess.GetValue());
   CCtx().SetPrintStats(print_stats.GetValue());
   if (!zero_cost.GetValue())

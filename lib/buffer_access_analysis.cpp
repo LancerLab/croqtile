@@ -236,11 +236,24 @@ bool BufferAccessAnalyzer::Visit(AST::DMA& n) {
   if (!dst.empty()) Record(AccessKind::WRITE, &n, dst, entity);
   if (report_mode_) {
     auto chunk = dyn_cast<AST::ChunkAt>(n.to);
-    // A whole-symbol destination includes shape-relaxed DMA padding. Views
-    // and array slots conservatively do not initialize their entire root.
-    bool whole = n.IsDstInferred() ||
-                 (chunk && chunk->NoOperation() &&
-                  (!chunk->indices || chunk->indices->Count() == 0));
+    // Views and array slots conservatively do not initialize their entire
+    // root. A whole-symbol plain copy initializes the whole destination only
+    // when its source and destination shapes are provably equal; a shorter
+    // source writes just its prefix. Explicit .zfill, dma.pad, and dma.transp
+    // cover the full declared destination window.
+    bool whole_symbol = chunk && chunk->NoOperation() &&
+                        (!chunk->indices || chunk->indices->Count() == 0);
+    bool covers_all = n.IsDstInferred();
+    if (!covers_all && whole_symbol) {
+      covers_all = n.IsOOBZeroFill() || n.operation == ".pad" ||
+                   n.operation == ".transp";
+      if (!covers_all) {
+        auto f_sty = GetSpannedType(NodeType(*n.GetFrom()));
+        auto t_sty = GetSpannedType(NodeType(*n.GetTo()));
+        covers_all = f_sty && t_sty && f_sty->GetShape() == t_sty->GetShape();
+      }
+    }
+    bool whole = (whole_symbol && covers_all) || n.IsDstInferred();
     for (; first_write < events_.size(); ++first_write)
       events_[first_write].initializes_whole_buffer =
           whole &&

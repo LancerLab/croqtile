@@ -8,3 +8,50 @@ __co__ void source_exceeds_destination(f32 [9, 4] input) {
 }
 
 // CHECK: error: 1st DMA source dimension exceeds the destination (9 > 8)
+
+__co__ void second_dimension_exceeds_destination(f32 [2, 9] input) {
+  parallel p by 1 {
+    local f32 [3, 8] tile;
+    dma.copy input => tile;
+  }
+}
+
+__co__ void zfill_source_exceeds_destination(f32 [2, 9] input) {
+  parallel p by 1 {
+    local f32 [3, 8] tile;
+    dma.copy.zfill input => tile;
+  }
+}
+
+// CHECK: error: 2nd DMA source dimension exceeds the destination (9 > 8)
+// CHECK: error: 2nd DMA source dimension exceeds the destination (9 > 8)
+
+__co__ void illegal_pad_values(f32 [2] src) {
+  parallel p by 1 {
+    local f32[2] same;
+    dma.pad<{-1}, {0}, {0}, 0> src => same;
+    dma.pad<{0}, {-1}, {0}, 0> src => same;
+    dma.pad<{0}, {0}, {-1}, 0> src => same;
+    dma.pad<{1}, {0}, {0}, 0> src => same;
+    dma.pad<{0}, {1}, {0}, 0> src => same;
+    local f32[4] wider;
+    dma.pad<{0}, {0}, {1}, 0> src => wider;
+  }
+}
+
+__co__ void illegal_zfill_operation(f32 [2, 2] src) {
+  parallel p by 1 {
+    local f32 [2, 2] dst;
+    dma.pad<{0, 0}, {0, 0}, {0, 0}, 0>.zfill src => dst;
+    dma.transp<1, 0>.zfill src => dst;
+  }
+}
+
+// CHECK: error: dma.pad low padding for dimension 0 must be nonnegative.
+// CHECK: error: dma.pad high padding for dimension 0 must be nonnegative.
+// CHECK: error: dma.pad mid padding for dimension 0 must be nonnegative.
+// CHECK: error: Type inconsistent between DMA 'from'(f32 mdspan<1> [2]) with padding: low{1}, high{0}, mid{0}{{.*}}at the 1st dim.
+// CHECK: error: Type inconsistent between DMA 'from'(f32 mdspan<1> [2]) with padding: low{0}, high{1}, mid{0}{{.*}}at the 1st dim.
+// CHECK: error: Type inconsistent between DMA 'from'(f32 mdspan<1> [2]) with padding: low{0}, high{0}, mid{1}{{.*}}at the 1st dim.
+// CHECK: error: dma.zfill is only supported on dma.copy.
+// CHECK: error: dma.zfill is only supported on dma.copy.

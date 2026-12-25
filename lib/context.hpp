@@ -603,8 +603,9 @@ private:
   bool inhibit_warning = false;    // Inhibit all warning messages.
   bool warning_as_error = false;   // Make all warnings into errors.
   bool show_assess = false;        // Print assessment report after hoisting.
-  bool trace_assess = false;       // Trace assessment processing.
-  bool print_stats = false;        // Print aggregate assessment statistics.
+  bool require_runtime_checks = false; // Reject disabled correctness checks.
+  bool trace_assess = false;           // Trace assessment processing.
+  bool print_stats = false;            // Print aggregate assessment statistics.
   AssertionCost rtc_cost_threshold =
       AssertionCost::ENTRY; // Runtime check assertion level
   bool disable_cuda_runtime_env_check =
@@ -907,6 +908,7 @@ public:
   bool InhibitWarning() const { return inhibit_warning; }
   bool WarningAsError() const { return warning_as_error; }
   bool ShowAssess() const { return show_assess; }
+  bool RequireRuntimeChecks() const { return require_runtime_checks; }
   bool TraceAssess() const { return trace_assess; }
   bool PrintStats() const { return print_stats; }
   const AssessmentStats& GetAssessmentStats() const { return assessment_stats; }
@@ -989,6 +991,7 @@ public:
   void SetInhibitWarning(bool value) { inhibit_warning = value; }
   void SetWarningAsError(bool value) { warning_as_error = value; }
   void SetShowAssess(bool value) { show_assess = value; }
+  void SetRequireRuntimeChecks(bool value) { require_runtime_checks = value; }
   void SetTraceAssess(bool value) { trace_assess = value; }
   void SetPrintStats(bool value) { print_stats = value; }
   void SetRuntimeCheckCostThreshold(AssertionCost cost) {

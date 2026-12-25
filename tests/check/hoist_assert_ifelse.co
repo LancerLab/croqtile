@@ -42,3 +42,32 @@ __co__ void foo(int j, int k) {
 // Assertions must NOT be hoisted to the host function entry (would fire even
 // when the guarded branch is never taken, producing false positives).
 // CHECK-NOT: runtime_check{{.*}}"The 1st index `j`
+
+// Dynamic view/subspan checks also stay in their guard and are not hoisted to
+// host entry.
+__co__ void guarded_view(int row, int rows) {
+  parallel p by 8 {
+    shared s32 [8] buf;
+    if (row >= 0) {
+      v = buf.view(rows).from(row);
+    }
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_guarded_view(
+// CHECK: if (row >= 0) {
+// CHECK-NEXT: choreo::choreo_assert((static_cast<long long>(rows) >= 0LL), "view extent for dimension 0 must be nonnegative
+// CHECK-NEXT: choreo::choreo_assert((static_cast<long long>(row) + static_cast<long long>(rows) <= 8LL), "view window dimension 0
+// CHECK-NOT: runtime_check{{.*}}"view
+
+__co__ void guarded_subspan(int idx) {
+  parallel p by 8 {
+    shared s32 [8] buf;
+    if (idx >= 0) {
+      v = buf.subspan(4).at(idx);
+    }
+  }
+}
+// CHECK-LABEL: __global__ void __choreo_device_guarded_subspan(
+// CHECK: if (idx >= 0) {
+// CHECK-NEXT: choreo::choreo_assert((static_cast<long long>(idx) * 4LL + 4LL <= 8LL), "subspan window dimension 0
+// CHECK-NOT: runtime_check{{.*}}"subspan
