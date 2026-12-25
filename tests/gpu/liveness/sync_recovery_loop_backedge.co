@@ -1,0 +1,76 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Independent oracle for event-ordered loops. Each iteration has t0W -> t1R
+// through full.at(k). The empty.at(k) back edge carries t1R -> next t0W.
+// The second function inserts non-access nodes between that back edge and t0W.
+
+// CHECK-LABEL: device function: ::hb_backedge_direct
+// CHECK: handover {{.*}}t0{{.*}} -> {{.*}}t1{{.*}} RAW[GW->GR]
+// CHECK: handover {{.*}}t1{{.*}} -> {{.*}}t0{{.*}} back-edge{{.*}}WAR[GR->GW]
+__co__ s32 [16] hb_backedge_direct(s32 [16] src) {
+  s32 [16] out;
+  parallel p by 1 : block {
+    parallel q by 2 : group-4 {
+      shared event full[2], empty[2];
+      inthreads.async (q == 0) {
+        shared s32 [16] t0;
+        foreach k in 2 {
+          wait empty.at(k);
+          t0.at(k) = src.at(k);
+          trigger full.at(k);
+        }
+      }
+      inthreads.async (q == 1) {
+        shared s32 [16] t1;
+        foreach s in 2 {
+          trigger empty.at(s);
+        }
+        foreach k in 2 {
+          wait full.at(k);
+          out.at(k) = t1.at(k);
+          trigger empty.at(k);
+        }
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+
+// CHECK-LABEL: device function: ::hb_backedge_nodes
+// CHECK: handover {{.*}}t0{{.*}} -> {{.*}}t1{{.*}} RAW[GW->GR]
+// CHECK: handover {{.*}}t1{{.*}} -> {{.*}}t0{{.*}} back-edge{{.*}}WAR[GR->GW]
+__co__ s32 [16] hb_backedge_nodes(s32 [16] src) {
+  s32 [16] out;
+  parallel p by 1 : block {
+    parallel q by 2 : group-4 {
+      shared event full[2], empty[2];
+      inthreads.async (q == 0) {
+        shared s32 [16] t0;
+        foreach k in 2 {
+          wait empty.at(k);
+          step = k + 1;
+          step2 = step + 1;
+          t0.at(k) = src.at(k) + step2;
+          trigger full.at(k);
+        }
+      }
+      inthreads.async (q == 1) {
+        shared s32 [16] t1;
+        foreach s in 2 {
+          trigger empty.at(s);
+        }
+        foreach k in 2 {
+          wait full.at(k);
+          out.at(k) = t1.at(k);
+          trigger empty.at(k);
+        }
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+
+int main() { return 0; }

@@ -1,0 +1,25 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// Ordinary sequential reuse has no HB phases. Generic write a -> TMA read b
+// requires a real proxy fence, not just a handover log line.
+
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} [liveness-free] obligations: RAW[GW->ER](visibility:P6:fence.proxy.async)
+// CHECK: [sync-recovery] insert AST::Fence after stmt
+// CHECK: int* a = (int*)(anon_0 + 0);
+// CHECK: *((int*)a) = *((int*)src);
+// CHECK-NEXT: cde::fence_proxy_async_shared_cta();
+// CHECK: int* b = (int*)(anon_0 + 0);
+
+__co__ s32 [16, 16] sequential_visibility(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    a.at(0, 0) = src.at(0, 0);
+    shared s32 [16, 16] b;
+    tma.copy b => out;
+  }
+  return out;
+}
+
+int main() { return 0; }

@@ -1,0 +1,43 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck %s
+//
+// A direct slot transition stops at the first later access to the same slot.
+// a -> c is not a handover because b touches the slot between them.
+
+// CHECK: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}}
+// CHECK: handover {{.*}}b{{.*}} -> {{.*}}c{{.*}}
+// CHECK-NOT: handover {{.*}}a{{.*}} -> {{.*}}c{{.*}}
+
+__co__ s32 [1, 16] direct_transition(s32 [1, 16] src) {
+  s32 [1, 16] out;
+  parallel p by 1 : block {
+    parallel q by 3 : group-4 {
+      shared event sig1;
+      shared event sig2;
+      inthreads.async (q == 2) {
+        shared s32 [1, 16] a;
+        f = tma.copy.async src => a;
+        wait f;
+        out.at(0, 0) = a.at(0, 0);
+        trigger sig1;
+      }
+      inthreads.async (q == 1) {
+        wait sig1;
+        shared s32 [1, 16] b;
+        b.at(0, 0) = src.at(0, 0);
+        out.at(0, 1) = b.at(0, 0);
+        trigger sig2;
+      }
+      inthreads.async (q == 0) {
+        wait sig2;
+        shared s32 [1, 16] c;
+        c.at(0, 0) = src.at(0, 0);
+        out.at(0, 2) = c.at(0, 0);
+      }
+      sync.barrier : block;
+    }
+  }
+  return out;
+}
+
+int main() { return 0; }

@@ -1,0 +1,43 @@
+// REQUIRES: TARGET-GPU
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=READ %s
+// RUN: env CHOREO_SYNC_RECOVERY=1 CHOREO_SYNC_RECOVERY_KEEP=1 choreo -n -es -t cute -arch=sm_90a --mem-reuse %s -o - 2>&1 | FileCheck --check-prefix=FULL %s
+//
+// No-HB sequential fallback synthesizes direction-specific completion drains.
+// KEEP prevents elimination from hiding synthesis.
+
+// READ: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} [liveness-free] obligations: WAR[ER->GW](completion:read-drain(P9.read/P8))
+// READ: [sync-recovery] insert AST::CompletionWait after stmt
+// READ: int* a = (int*)(anon_0 + 0);
+// READ: cde::cp_async_bulk_wait_group_read<0>();
+// READ: int* b = (int*)(anon_0 + 0);
+
+// FULL: handover {{.*}}a{{.*}} -> {{.*}}b{{.*}} [liveness-free] obligations: RAW[EW->ER](completion:P9:wait_group)
+// FULL: [sync-recovery] insert AST::CompletionWait after stmt
+// FULL: int* a = (int*)(anon_1 + 0);
+// FULL: cuda::ptx::cp_async_bulk_wait_group(cuda::ptx::n32_t<0>{});
+// FULL: int* b = (int*)(anon_1 + 0);
+
+__co__ s32 [16, 16] sequential_read_drain(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    tma.copy a => out;
+    shared s32 [16, 16] b;
+    b.at(0, 0) = src.at(0, 0);
+  }
+  return out;
+}
+
+__co__ s32 [16, 16] sequential_full_drain(s32 [16, 16] src) {
+  s32 [16, 16] out;
+  parallel p by 1 : block {
+    shared s32 [16, 16] a;
+    f = tma.copy.async src => a;
+    wait f;
+    shared s32 [16, 16] b;
+    tma.copy b => out;
+  }
+  return out;
+}
+
+int main() { return 0; }
