@@ -148,6 +148,36 @@ void VectorMemory::accept(Choreo::Visitor& v) {
   v.AfterVisit(*this);
 }
 
+void VectorCursor::accept(Choreo::Visitor& v) {
+  v.BeforeVisit(*this);
+
+  address->accept(v);
+  stride->accept(v);
+  for (const auto& extra : extra_strides) extra->accept(v);
+
+  v.Visit(*this);
+  v.AfterVisit(*this);
+}
+
+void VectorCursorMemory::accept(Choreo::Visitor& v) {
+  v.BeforeVisit(*this);
+
+  cursor->accept(v);
+  if (value) value->accept(v);
+
+  v.Visit(*this);
+  v.AfterVisit(*this);
+}
+
+void VectorCursorStride::accept(Choreo::Visitor& v) {
+  v.BeforeVisit(*this);
+
+  cursor->accept(v);
+
+  v.Visit(*this);
+  v.AfterVisit(*this);
+}
+
 void Assignment::accept(Choreo::Visitor& v) {
   v.BeforeVisit(*this);
 

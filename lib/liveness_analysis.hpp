@@ -241,6 +241,8 @@ public:
   bool Visit(AST::NamedVariableDecl&) override;
   bool Visit(AST::Assignment&) override;
   bool Visit(AST::VectorMemory&) override;
+  bool Visit(AST::VectorCursorMemory&) override;
+  bool Visit(AST::VectorCursorStride&) override;
   bool Visit(AST::ParallelBy&) override;
   bool Visit(AST::WithBlock&) override;
   bool Visit(AST::DMA&) override;

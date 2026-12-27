@@ -242,7 +242,7 @@ extern int yylex();
 %token DLBRAKT
 %token ACQ REL ACQ_REL SEQ_CST
 // explicit vector operations
-%token <std::string> VEC INDEX IOTA
+%token <std::string> VEC INDEX IOTA LEAPTR
 // MMA related builtin operations
 %token <std::string> MMA FILL LOAD STORE ROW COLUMN SCALE MASK
 %token <std::string> UNROLL
@@ -282,11 +282,12 @@ extern int yylex();
 %nterm <AST::ptr<AST::Call>> call_stmt
 %nterm <PBAttributes> pb_attribute
 %nterm <AST::DMAAsync> tdma_async
-%nterm <AST::ptr<AST::Node>> any_code device_code foreach_block apply_block simple_val signed_simple_val template_val int_or_id device_passable declaration statement assignment dma_stmt buffer_map_stmt mma_stmt frag_stmt vec_load_assignment vec_store_stmt wait_stmt trigger_stmt swap_stmt break_stmt continue_stmt yield_stmt asm_stmt intrinsic_decl range_expr param_mdspan_val param_stride_val chunkat_or_storage_or_select returnable span_init_val
+%nterm <AST::ptr<AST::Node>> any_code device_code foreach_block apply_block simple_val signed_simple_val template_val int_or_id device_passable declaration statement assignment dma_stmt buffer_map_stmt mma_stmt frag_stmt vec_load_assignment vec_store_stmt vec_cursor_stride_stmt wait_stmt trigger_stmt swap_stmt break_stmt continue_stmt yield_stmt asm_stmt intrinsic_decl range_expr param_mdspan_val param_stride_val chunkat_or_storage_or_select returnable span_init_val
 %nterm <AST::ptr<AST::MultiNodes>> statements declarations assignments withins where_binds where_clause multi_decls named_spanned_decls named_fragment_decls spanned_decls named_scalar_decls scalar_decls named_event_decls event_decls stmts_block
 %nterm <AST::ptr<AST::MultiValues>> value_list g_value_list template_value_list param_mdspan_list param_stride_list opt_param_stride_list range_exprs iv_list id_list with_matchers device_passables template_params ids_list subscriptions data_indices suffix_exprs optional_array_dims step_list opt_step_list opt_stride_list at_list opt_at_list opt_from_list
 %nterm <std::pair<AST::ptr<AST::MultiValues>, AST::ptr<AST::MultiValues>>> shape_stride
 %nterm <AST::ptr<AST::Expr>> reduce_dst_expr s_expr g_expr template_value_expr mdspan_expr mdspan_operator mdspan_val_expr ids_expr bound_expr subscript_like_expr dataid_expr call_expr vec_index_expr vec_load_expr vec_fill_expr legacy_vec_load_expr ituple_derivation internal_sizeof_expr sizeof_expr frag_expr mma_exec_operand_expr opt_stream_bind vector_width_expr
+%nterm <std::vector<AST::ptr<AST::Expr>>> vec_leaptr_extra_strides
 %nterm <std::string> vec_index_keyword
 %nterm <AST::ptr<AST::AttributeExpr>> suffix_expr
 %nterm <AST::ptr<AST::DataType>> scalar_type void_type auto_type param_type return_type mdspan_as_type
@@ -862,6 +863,7 @@ statement
     | frag_stmt    SEMCOL        { $$ = $1; }
     | vec_load_assignment SEMCOL { $$ = $1; }
     | vec_store_stmt SEMCOL      { $$ = $1; }
+    | vec_cursor_stride_stmt SEMCOL { $$ = $1; }
     | wait_stmt    SEMCOL        { $$ = $1; }
     | trigger_stmt SEMCOL        { $$ = $1; }
     | call_stmt    SEMCOL        { $$ = $1; }
@@ -1837,6 +1839,13 @@ s_expr
     | vec_index_expr   { $$ = $1; }
     | vec_fill_expr    { $$ = $1; }
     | vec_load_expr    { $$ = $1; }
+    | VEC LEAPTR LT vector_width_expr GT LPAREN data_element COMMA s_expr vec_leaptr_extra_strides RPAREN {
+        auto access = VectorizeLastCoordinate($7, $4, @1);
+        auto cursor = AST::Make<AST::VectorCursor>(@1, access, $9);
+        for (const auto& stride : $10) cursor->AddStride(stride);
+        $$ = AST::Make<AST::Expr>(@1, cursor);
+      }
+
     | simple_val       { $$ = AST::Make<AST::Expr>(@1, $1); }
     | ituple_list      { $$ = AST::Make<AST::Expr>(@1, $1); }
     | mdspan_list      { $$ = AST::Make<AST::Expr>(@1, $1); }
@@ -2779,7 +2788,13 @@ vec_fill_expr
     ;
 
 vec_load_expr
-    : VEC LOAD LPAREN data_element RPAREN {
+    : VEC LOAD LPAREN IDENTIFIER RPAREN {
+        auto cursor = AST::Make<AST::VectorCursorMemory>(
+            @1, AST::VectorCursorMemory::Kind::Load,
+            AST::Make<AST::Identifier>(@4, $4));
+        $$ = AST::Make<AST::Expr>(@1, cursor);
+      }
+    | VEC LOAD LPAREN data_element RPAREN {
         auto load = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Load, $4);
         load->SetLengthKind(pctx.LegacyVecSyntax()
@@ -2847,8 +2862,38 @@ vec_load_assignment
       }
     ;
 
+vec_leaptr_extra_strides
+    : %empty { $$ = std::vector<AST::ptr<AST::Expr>>(); }
+    | vec_leaptr_extra_strides COMMA s_expr {
+        $$ = $1;
+        $$.push_back($3);
+      }
+    ;
+
+vec_cursor_stride_stmt
+    : VEC STRIDE LT vector_width_expr GT LPAREN IDENTIFIER RPAREN {
+        auto literal = AST::GetIntLiteral($4);
+        if (!literal) {
+          error(@4, "vector cursor stride slot must be an integer literal.");
+          YYERROR;
+        }
+        if (literal->Val() < 0) {
+          error(@4, "vector cursor stride slot must be non-negative.");
+          YYERROR;
+        }
+        $$ = AST::Make<AST::VectorCursorStride>(
+            @1, AST::Make<AST::Identifier>(@7, $7),
+            static_cast<size_t>(literal->Val()));
+      }
+    ;
+
 vec_store_stmt
-    : VEC STORE LPAREN data_element COMMA s_expr RPAREN {
+    : VEC STORE LPAREN IDENTIFIER COMMA s_expr RPAREN {
+        $$ = AST::Make<AST::VectorCursorMemory>(
+            @1, AST::VectorCursorMemory::Kind::Store,
+            AST::Make<AST::Identifier>(@4, $4), $6);
+      }
+    | VEC STORE LPAREN data_element COMMA s_expr RPAREN {
         auto store = AST::Make<AST::VectorMemory>(
             @1, AST::VectorMemory::Kind::Store, $4, $6);
         store->SetLengthKind(pctx.LegacyVecSyntax()

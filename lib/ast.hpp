@@ -55,6 +55,9 @@ struct CompilerDirective;
 struct Node;
 struct VectorIndex;
 struct VectorMemory;
+struct VectorCursor;
+struct VectorCursorMemory;
+struct VectorCursorStride;
 
 using NodeList = std::vector<ptr<Node>>;
 
@@ -1555,6 +1558,163 @@ public:
   void accept(Visitor&) override;
 
   __UDT_TYPE_INFO__(Node, VectorMemory)
+};
+
+// Explicit vector streaming cursor. The address names the starting vector and
+// the stride is in elements; each load/store through the cursor advances by
+// one primary stride.
+struct VectorCursor : public Node, public TypeIDProvider<VectorCursor> {
+private:
+  ptr<DataAccess> address;
+  ptr<Expr> stride;
+  std::vector<ptr<Expr>> extra_strides;
+  std::optional<VectorAddressKind> access_kind;
+  size_t lane_count = 0;
+  size_t vector_coordinate_index = 0;
+
+public:
+  VectorCursor(const location& l, const ptr<DataAccess>& a, const ptr<Expr>& s)
+      : Node(l), address(a), stride(s) {
+    assert(address && address->AccessElement() &&
+           "vector cursor requires an element address.");
+    assert(stride && "vector cursor requires a stride.");
+  }
+
+  const ptr<DataAccess>& Address() const { return address; }
+  const ptr<Expr>& Stride() const { return stride; }
+  const std::vector<ptr<Expr>>& ExtraStrides() const { return extra_strides; }
+  size_t StrideCount() const { return 1 + extra_strides.size(); }
+  void AddStride(const ptr<Expr>& stride) {
+    assert(stride && "vector cursor requires a stride.");
+    extra_strides.push_back(stride);
+  }
+  bool HasAccessKind() const { return access_kind.has_value(); }
+  VectorAddressKind GetAccessKind() const {
+    assert(access_kind && "vector cursor address kind is not analyzed.");
+    return *access_kind;
+  }
+  void SetAccessKind(VectorAddressKind k) { access_kind = k; }
+  size_t LaneCount() const { return lane_count; }
+  void SetLaneCount(size_t n) { lane_count = n; }
+  size_t VectorCoordinateIndex() const { return vector_coordinate_index; }
+  void SetVectorCoordinateIndex(size_t index) {
+    vector_coordinate_index = index;
+  }
+
+  ptr<Node> CloneImpl() const override {
+    auto copy = Make<VectorCursor>(LOC(), CloneP(address), CloneP(stride));
+    for (const auto& s : extra_strides) copy->AddStride(CloneP(s));
+    copy->SetLaneCount(lane_count);
+    copy->SetVectorCoordinateIndex(vector_coordinate_index);
+    if (access_kind) copy->SetAccessKind(*access_kind);
+    return copy;
+  }
+
+  void Print(std::ostream& os, const std::string& prefix = {},
+             bool with_type = false) const override {
+    os << prefix << "VEC.LEAPTR ";
+    address->Print(os, "", with_type);
+    os << ", ";
+    stride->Print(os, "", with_type);
+    for (const auto& s : extra_strides) {
+      os << ", ";
+      s->Print(os, "", with_type);
+    }
+    if (with_type) os << "<{" << PSTR(GetType()) << "}>";
+  }
+
+  void accept(Visitor&) override;
+
+  __UDT_TYPE_INFO__(Node, VectorCursor)
+};
+
+// Load/store through an explicit vector cursor. This is deliberately separate
+// from VectorMemory so automatic planning never silently rewrites an explicit
+// cursor access.
+struct VectorCursorMemory : public Node,
+                            public TypeIDProvider<VectorCursorMemory> {
+public:
+  enum class Kind { Load, Store };
+
+private:
+  Kind kind;
+  ptr<Identifier> cursor;
+  ptr<Node> value = nullptr;
+
+public:
+  VectorCursorMemory(const location& l, Kind k, const ptr<Identifier>& c,
+                     const ptr<Node>& v = nullptr)
+      : Node(l), kind(k), cursor(c), value(v) {
+    assert(cursor && "vector cursor access requires a cursor name.");
+    if (kind == Kind::Load) {
+      assert(!value && "vector cursor load cannot have a store value.");
+    } else {
+      assert(value && "vector cursor store requires a value.");
+    }
+  }
+
+  bool IsLoad() const { return kind == Kind::Load; }
+  bool IsStore() const { return kind == Kind::Store; }
+  Kind GetKind() const { return kind; }
+  const ptr<Identifier>& Cursor() const { return cursor; }
+  const ptr<Node>& Value() const { return value; }
+  void SetValue(const ptr<Node>& v) { value = v; }
+
+  ptr<Node> CloneImpl() const override {
+    return Make<VectorCursorMemory>(LOC(), kind, CloneP(cursor), CloneP(value));
+  }
+
+  void Print(std::ostream& os, const std::string& prefix = {},
+             bool with_type = false) const override {
+    if (IsStore())
+      os << "\n" << prefix << "`- VEC.CURSOR.STORE ";
+    else
+      os << prefix << "VEC.CURSOR.LOAD ";
+    cursor->Print(os, "", with_type);
+    if (IsStore()) {
+      os << ", ";
+      value->Print(os, "", with_type);
+    }
+    if (with_type) os << "<{" << PSTR(GetType()) << "}>";
+  }
+
+  void accept(Visitor&) override;
+
+  __UDT_TYPE_INFO__(Node, VectorCursorMemory)
+};
+
+// Manual advance of an explicit vector cursor by one of its configured
+// strides. `slot` selects the TAR stride register (`stride<slot>()`).
+struct VectorCursorStride : public Node,
+                            public TypeIDProvider<VectorCursorStride> {
+private:
+  ptr<Identifier> cursor;
+  size_t slot = 0;
+
+public:
+  VectorCursorStride(const location& l, const ptr<Identifier>& c, size_t s)
+      : Node(l), cursor(c), slot(s) {
+    assert(cursor && "vector cursor stride requires a cursor name.");
+  }
+
+  const ptr<Identifier>& Cursor() const { return cursor; }
+  size_t Slot() const { return slot; }
+
+  ptr<Node> CloneImpl() const override {
+    return Make<VectorCursorStride>(LOC(), CloneP(cursor), slot);
+  }
+
+  void Print(std::ostream& os, const std::string& prefix = {},
+             bool with_type = false) const override {
+    os << prefix << "VEC.STRIDE ";
+    cursor->Print(os, "", with_type);
+    os << ", " << slot;
+    if (with_type) os << "<{" << PSTR(GetType()) << "}>";
+  }
+
+  void accept(Visitor&) override;
+
+  __UDT_TYPE_INFO__(Node, VectorCursorStride)
 };
 
 struct Assignment : public Node, public TypeIDProvider<Assignment> {

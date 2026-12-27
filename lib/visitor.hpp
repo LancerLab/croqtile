@@ -80,6 +80,9 @@ struct Visitor {
   virtual bool Visit(AST::DataAccess&) = 0;
   virtual bool Visit(AST::VectorIndex&) = 0;
   virtual bool Visit(AST::VectorMemory&) = 0;
+  virtual bool Visit(AST::VectorCursor&) = 0;
+  virtual bool Visit(AST::VectorCursorMemory&) = 0;
+  virtual bool Visit(AST::VectorCursorStride&) = 0;
   virtual bool Visit(AST::Assignment&) = 0;
   virtual bool Visit(AST::IntIndex&) = 0;
   virtual bool Visit(AST::DataType&) = 0;
@@ -653,6 +656,9 @@ public:
   bool Visit(AST::DataAccess&) override { return true; }
   bool Visit(AST::VectorIndex&) override { return true; }
   bool Visit(AST::VectorMemory&) override { return true; }
+  bool Visit(AST::VectorCursor&) override { return true; }
+  bool Visit(AST::VectorCursorMemory&) override { return true; }
+  bool Visit(AST::VectorCursorStride&) override { return true; }
   bool Visit(AST::Assignment&) override { return true; }
   bool Visit(AST::IntIndex&) override { return true; }
   bool Visit(AST::DataType&) override { return true; }
@@ -859,6 +865,18 @@ public:
     TraceEachVisit(n);
     return VisitNode(n);
   }
+  bool Visit(AST::VectorCursor& n) final {
+    TraceEachVisit(n);
+    return VisitNode(n);
+  }
+  bool Visit(AST::VectorCursorMemory& n) final {
+    TraceEachVisit(n);
+    return VisitNode(n);
+  }
+  bool Visit(AST::VectorCursorStride& n) final {
+    TraceEachVisit(n);
+    return VisitNode(n);
+  }
   bool Visit(AST::Assignment& n) final {
     TraceEachVisit(n);
     return VisitNode(n);
@@ -1025,6 +1043,9 @@ public:
   virtual bool VisitNode(AST::DataAccess&) { return true; }
   virtual bool VisitNode(AST::VectorIndex&) { return true; }
   virtual bool VisitNode(AST::VectorMemory&) { return true; }
+  virtual bool VisitNode(AST::VectorCursor&) { return true; }
+  virtual bool VisitNode(AST::VectorCursorMemory&) { return true; }
+  virtual bool VisitNode(AST::VectorCursorStride&) { return true; }
   virtual bool VisitNode(AST::Assignment&) { return true; }
   virtual bool VisitNode(AST::IntIndex&) { return true; }
   virtual bool VisitNode(AST::DataType&) { return true; }
@@ -1165,6 +1186,9 @@ private:
   bool Visit(AST::DataAccess&) final { return true; }
   bool Visit(AST::VectorIndex&) final { return true; }
   bool Visit(AST::VectorMemory&) final { return true; }
+  bool Visit(AST::VectorCursor&) final { return true; }
+  bool Visit(AST::VectorCursorMemory&) final { return true; }
+  bool Visit(AST::VectorCursorStride&) final { return true; }
   bool Visit(AST::Assignment&) final { return true; }
   bool Visit(AST::IntIndex&) final { return true; }
   bool Visit(AST::DataType&) final { return true; }
@@ -1278,6 +1302,24 @@ ReferredSymbols(AST::Node* n, const VisitorWithScope* v = nullptr) {
     collect(vm->Value());
     collect(vm->Mask());
     collect(vm->Other());
+  } else if (auto vc = dyn_cast<AST::VectorCursor>(n)) {
+    auto collect = [&](const auto& operand) {
+      auto refs = ReferredSymbols(operand, v);
+      res.insert(refs.begin(), refs.end());
+    };
+    collect(vc->Address());
+    collect(vc->Stride());
+    for (const auto& stride : vc->ExtraStrides()) collect(stride);
+  } else if (auto vcm = dyn_cast<AST::VectorCursorMemory>(n)) {
+    auto collect = [&](const auto& operand) {
+      auto refs = ReferredSymbols(operand, v);
+      res.insert(refs.begin(), refs.end());
+    };
+    collect(vcm->Cursor());
+    collect(vcm->Value());
+  } else if (auto vcs = dyn_cast<AST::VectorCursorStride>(n)) {
+    auto refs = ReferredSymbols(vcs->Cursor(), v);
+    res.insert(refs.begin(), refs.end());
   } else if (auto ii = dyn_cast<AST::IntIndex>(n)) {
     auto rv = ReferredSymbols(ii->Val().get(), v);
     res.insert(rv.begin(), rv.end());

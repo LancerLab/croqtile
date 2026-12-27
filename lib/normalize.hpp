@@ -873,6 +873,16 @@ public:
     return true;
   }
 
+  bool Visit(AST::VectorCursorMemory& n) override {
+    if (!n.Value()) return true;
+    auto cty = dyn_cast<VectorCursorType>(GetSymbolType(n.Cursor()->name));
+    if (!cty) return true;
+    auto elem = cty->ElemType();
+    auto from = ScalarOrVectorElementType(n.Value()->GetType());
+    if (from != elem) n.SetValue(GenCastExprNode(elem, from, n.Value()));
+    return true;
+  }
+
   bool Visit(AST::NamedVariableDecl& n) override {
     TraceEachVisit(n);
 

@@ -88,6 +88,27 @@ AccessTracker::GetAllSymbolicOperands(const AST::Node* n) const {
     }
     return res;
   }
+  if (auto vc = dyn_cast<AST::VectorCursor>(n)) {
+    VarSet res = GetAllSymbolicOperands(vc->Address().get());
+    VarSet sub = GetAllSymbolicOperands(vc->Stride().get());
+    res.insert(sub.begin(), sub.end());
+    for (const auto& stride : vc->ExtraStrides()) {
+      VarSet extra = GetAllSymbolicOperands(stride.get());
+      res.insert(extra.begin(), extra.end());
+    }
+    return res;
+  }
+  if (auto vcm = dyn_cast<AST::VectorCursorMemory>(n)) {
+    VarSet res = GetAllSymbolicOperands(vcm->Cursor().get());
+    if (auto value = vcm->Value()) {
+      VarSet sub = GetAllSymbolicOperands(value.get());
+      res.insert(sub.begin(), sub.end());
+    }
+    return res;
+  }
+  if (auto vcs = dyn_cast<AST::VectorCursorStride>(n)) {
+    return GetAllSymbolicOperands(vcs->Cursor().get());
+  }
   if (auto it = dyn_cast<AST::IntTuple>(n)) {
     VarSet res;
     for (const auto& v : it->GetValues()->AllValues()) {

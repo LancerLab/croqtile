@@ -722,6 +722,127 @@ bool SemaChecker::VisitNode(AST::VectorMemory& n) {
   return ok;
 }
 
+bool SemaChecker::VisitNode(AST::VectorCursor& n) {
+  if (!ReportUnknown(n, __FILE__, __LINE__)) return false;
+
+  auto address_scalar = dyn_cast<ScalarType>(NodeType(*n.Address()));
+  if (!address_scalar) {
+    Error1(n.Address()->LOC(),
+           "vector cursor address must name a scalar element but got '" +
+               PSTR(NodeType(*n.Address())) + "'.");
+    return false;
+  }
+  auto stride_ty = NodeType(*n.Stride());
+  if (!stride_ty || !isa<ScalarIntegerType>(stride_ty)) {
+    Error1(n.Stride()->LOC(),
+           "vec.leaptr stride must be a scalar integer element count.");
+    return false;
+  }
+
+  const auto lane_count = n.LaneCount();
+  if (!lane_count) {
+    Error1(n.LOC(), "vector cursor lane count was not resolved.");
+    return false;
+  }
+  ExplicitVectorTypeSupport support;
+  if (!CheckExplicitVectorType(n, ExplicitVectorRole::DataValue,
+                               address_scalar->GetBaseType(), lane_count,
+                               address_scalar->GetBaseType(), &support))
+    return false;
+  if (support.is_partial || support.width_class == "partial" ||
+      support.physical_elements != lane_count) {
+    Error1(n.LOC(),
+           "explicit vector cursor requires a full target vector width; "
+           "vector<" +
+               STR(address_scalar->GetBaseType()) + "," +
+               std::to_string(lane_count) + "> is partial on target '" +
+               CCtx().GetTarget().Name() + "'.");
+    return false;
+  }
+
+  if (!n.HasAccessKind() ||
+      n.GetAccessKind() != VectorAddressKind::Contiguous) {
+    Error1(n.Address()->LOC(),
+           "explicit vector cursor requires a contiguous trailing vector "
+           "coordinate.");
+    return false;
+  }
+
+  auto spanned = GetSpannedType(GetSymbolType(n.Address()->GetDataName()));
+  if (!spanned) {
+    Error1(n.Address()->LOC(),
+           "explicit vector cursor address must refer to a spanned buffer.");
+    return false;
+  }
+  if (spanned->GetStorage() != Storage::LOCAL) {
+    Error1(n.LOC(), "explicit vector cursor requires local storage, but '" +
+                        n.Address()->GetDataName() + "' is " +
+                        STR(spanned->GetStorage()) + ".");
+    return false;
+  }
+
+  const auto vec_index = n.VectorCoordinateIndex();
+  const auto& strides = spanned->GetStrides();
+  if (vec_index >= strides.size() ||
+      !sbe::ceq(strides[vec_index], sbe::nu(1))) {
+    Error1(n.Address()->LOC(),
+           "explicit vector cursor requires the trailing vector coordinate "
+           "to have physical stride 1.");
+    return false;
+  }
+  return true;
+}
+
+bool SemaChecker::VisitNode(AST::VectorCursorMemory& n) {
+  if (!ReportUnknown(n, __FILE__, __LINE__)) return false;
+
+  auto cursor_ty = dyn_cast<VectorCursorType>(GetSymbolType(n.Cursor()->name));
+  if (!cursor_ty) {
+    Error1(n.Cursor()->LOC(),
+           "'" + n.Cursor()->name +
+               "' is not an explicit vector cursor created by 'vec.leaptr'.");
+    return false;
+  }
+  if (n.IsLoad()) return true;
+
+  auto value_ty = NodeType(*n.Value());
+  if (auto value_vector = dyn_cast<VectorType>(value_ty)) {
+    if (value_vector->ElemCount() != cursor_ty->LaneCount()) {
+      Error1(n.Value()->LOC(), "vector cursor store value has " +
+                                   std::to_string(value_vector->ElemCount()) +
+                                   " lanes but the cursor has " +
+                                   std::to_string(cursor_ty->LaneCount()) +
+                                   ".");
+      return false;
+    }
+  } else if (!isa<ScalarType>(value_ty)) {
+    Error1(n.Value()->LOC(),
+           "vector cursor store value must be a scalar or vector but got '" +
+               PSTR(value_ty) + "'.");
+    return false;
+  }
+  return true;
+}
+
+bool SemaChecker::VisitNode(AST::VectorCursorStride& n) {
+  if (!ReportUnknown(n, __FILE__, __LINE__)) return false;
+  auto cursor_ty = dyn_cast<VectorCursorType>(GetSymbolType(n.Cursor()->name));
+  if (!cursor_ty) {
+    Error1(n.Cursor()->LOC(),
+           "'" + n.Cursor()->name +
+               "' is not an explicit vector cursor created by 'vec.leaptr'.");
+    return false;
+  }
+  if (n.Slot() >= cursor_ty->StrideCount()) {
+    Error1(n.LOC(), "vector cursor stride slot " + std::to_string(n.Slot()) +
+                        " is out of range for a cursor with " +
+                        std::to_string(cursor_ty->StrideCount()) +
+                        " stride(s).");
+    return false;
+  }
+  return true;
+}
+
 bool SemaChecker::VisitNode(AST::BoolLiteral& n) {
   if (!ReportUnknown(n, __FILE__, __LINE__)) return false;
   return true;

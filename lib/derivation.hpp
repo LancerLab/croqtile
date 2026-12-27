@@ -79,6 +79,17 @@ public:
       result |= Contains(vm->Mask());
       result |= Contains(vm->Other());
       return result;
+    } else if (auto vc = dyn_cast<AST::VectorCursor>(n)) {
+      bool result = Contains(vc->Address());
+      result |= Contains(vc->Stride());
+      for (const auto& stride : vc->ExtraStrides()) result |= Contains(stride);
+      return result;
+    } else if (auto vcm = dyn_cast<AST::VectorCursorMemory>(n)) {
+      bool result = Contains(vcm->Cursor());
+      result |= Contains(vcm->Value());
+      return result;
+    } else if (auto vcs = dyn_cast<AST::VectorCursorStride>(n)) {
+      return Contains(vcs->Cursor());
     } else if (auto c = dyn_cast<AST::Call>(n))
       return nodes.count(c.get());
     else if (auto mv = dyn_cast<AST::MultiValues>(n)) {

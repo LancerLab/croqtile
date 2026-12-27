@@ -341,6 +341,11 @@ public:
                                ExplicitVectorMaskMode /*mask_mode*/) const {
     return false;
   }
+  // Whether the target exposes explicit streaming vector cursors
+  // (`vec.leaptr`). The default is false; targets with TAR support opt in.
+  virtual bool SupportsExplicitVectorCursor(const ArchId& /*arch*/) const {
+    return false;
+  }
   // Role-aware explicit-vector validation. The default preserves the legacy
   // element-type/lane-count query; targets with dtype-dependent address
   // materialization may override this richer interface.

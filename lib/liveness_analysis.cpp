@@ -1763,6 +1763,13 @@ bool LivenessAnalyzer::Visit(AST::NamedVariableDecl& n) {
     AddDef(current_stmt, n.name_str);
     return true;
   }
+  if (isa<VectorCursorType>(ty)) {
+    stmt_linfo[current_stmt].buffer_related = true;
+    if (n.init_expr)
+      AddUse(current_stmt, GetAllSymbolicOperands(n.init_expr.get()));
+    AddDef(current_stmt, n.name_str);
+    return true;
+  }
   if (isa<StringType>(ty))
     choreo_unreachable("string variables are not supported yet.");
   if (isa<ITupleType>(ty) || isa<BoundedType>(ty)) {
@@ -1864,6 +1871,23 @@ bool LivenessAnalyzer::Visit(AST::VectorMemory& n) {
   stmt_linfo[current_stmt].buffer_related = true;
   AddUse(current_stmt, n.Address()->GetDataName());
   AddUse(current_stmt, GetAllSymbolicOperands(&n));
+  return true;
+}
+
+bool LivenessAnalyzer::Visit(AST::VectorCursorMemory& n) {
+  TraceEachVisit(n);
+  stmt_linfo[current_stmt].buffer_related = true;
+  AddUse(current_stmt, GetAllSymbolicOperands(&n));
+  if (auto cursor_id = n.Cursor()) {
+    if (auto cty = dyn_cast<VectorCursorType>(GetSymbolType(cursor_id->name)))
+      AddUse(current_stmt, cty->DataName());
+  }
+  return true;
+}
+
+bool LivenessAnalyzer::Visit(AST::VectorCursorStride& n) {
+  TraceEachVisit(n);
+  if (auto cursor_id = n.Cursor()) AddUse(current_stmt, cursor_id->name);
   return true;
 }
 

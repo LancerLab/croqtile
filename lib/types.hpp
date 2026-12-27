@@ -1366,6 +1366,56 @@ struct MemRefType final : public Type, public TypeIDProvider<MemRefType> {
   __UDT_TYPE_INFO__(Type, MemRefType)
 };
 
+// Stateful streaming cursor created by `vec.leaptr`. It is local-only and
+// cannot be copied, returned, or passed as a value; the type records the
+// underlying buffer so analyses can attribute accesses through the cursor.
+struct VectorCursorType final : public Type,
+                                public TypeIDProvider<VectorCursorType> {
+  BaseType e_type = BaseType::UNKNOWN;
+  size_t ec = 0;
+  Storage storage = Storage::NONE;
+  std::string buffer_name;
+  size_t stride_count = 1;
+
+  VectorCursorType(BaseType e, size_t lanes, Storage s, std::string name,
+                   size_t strides = 1)
+      : Type(BaseType::ADDR), e_type(e), ec(lanes), storage(s),
+        buffer_name(std::move(name)), stride_count(strides) {
+    assert(e != BaseType::UNKNOWN && "cursor element type must be known.");
+    assert(lanes > 0 && "cursor lane count must be positive.");
+  }
+
+  BaseType ElemType() const { return e_type; }
+  size_t LaneCount() const { return ec; }
+  Storage GetStorage() const { return storage; }
+  const std::string& DataName() const { return buffer_name; }
+  size_t StrideCount() const { return stride_count; }
+  size_t Dims() const override { return GetInvalidRank(); }
+  bool IsComplete() const override { return true; }
+  bool HasSufficientInfo() const override { return true; }
+  void Print(std::ostream& os) const override {
+    os << "vector_cursor<" << STR(e_type) << ", " << ec << ", " << STR(storage)
+       << ">";
+  }
+  const std::string Name() const override { return "vector_cursor_type"; }
+  const ptr<Type> CloneImpl() const override {
+    return std::make_shared<VectorCursorType>(e_type, ec, storage, buffer_name);
+  }
+  bool operator==(const Type& ty) const override {
+    auto other = dyn_cast<VectorCursorType>(&ty);
+    return other && e_type == other->e_type && ec == other->ec &&
+           storage == other->storage && buffer_name == other->buffer_name;
+  }
+  bool ApprxEqual(const Type& ty) const override {
+    auto other = dyn_cast<VectorCursorType>(&ty);
+    if (!other) return false;
+    return e_type == other->e_type && ec == other->ec &&
+           storage == other->storage;
+  }
+
+  __UDT_TYPE_INFO__(Type, VectorCursorType)
+};
+
 struct StreamType final : public Type, public TypeIDProvider<StreamType> {
   explicit StreamType() : Type(BaseType::STREAM) {}
   size_t Dims() const override { return GetInvalidRank(); }
@@ -3201,6 +3251,14 @@ inline ptr<AddrType> MakeAddrType() { return std::make_shared<AddrType>(); }
 inline ptr<MemRefType> MakeMemRefType(ptr<Type> referent,
                                       Storage storage = Storage::NONE) {
   return std::make_shared<MemRefType>(std::move(referent), storage);
+}
+
+inline ptr<VectorCursorType> MakeVectorCursorType(BaseType element_type,
+                                                  size_t lanes, Storage storage,
+                                                  std::string buffer_name,
+                                                  size_t stride_count = 1) {
+  return std::make_shared<VectorCursorType>(
+      element_type, lanes, storage, std::move(buffer_name), stride_count);
 }
 
 inline ptr<StreamType> MakeStreamType() {

@@ -68,6 +68,9 @@ public:
   bool Visit(AST::DataAccess&) override;
   bool Visit(AST::VectorIndex&) override;
   bool Visit(AST::VectorMemory&) override;
+  bool Visit(AST::VectorCursor&) override;
+  bool Visit(AST::VectorCursorMemory&) override;
+  bool Visit(AST::VectorCursorStride&) override;
   bool Visit(AST::Assignment&) override;
   bool Visit(AST::IntIndex&) override;
   bool Visit(AST::DataType&) override;

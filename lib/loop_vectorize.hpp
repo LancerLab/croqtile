@@ -98,6 +98,9 @@ public:
   bool Visit(AST::Call& n) override;
   bool Visit(AST::VectorIndex& n) override;
   bool Visit(AST::VectorMemory& n) override;
+  bool Visit(AST::VectorCursor& n) override;
+  bool Visit(AST::VectorCursorMemory& n) override;
+  bool Visit(AST::VectorCursorStride& n) override;
 
   // stmts
   bool Visit(AST::NamedVariableDecl& n) override;

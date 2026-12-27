@@ -98,6 +98,9 @@ public:
   bool VisitNode(AST::FloatLiteral&) override;
   bool VisitNode(AST::VectorIndex&) override;
   bool VisitNode(AST::VectorMemory&) override;
+  bool VisitNode(AST::VectorCursor&) override;
+  bool VisitNode(AST::VectorCursorMemory&) override;
+  bool VisitNode(AST::VectorCursorStride&) override;
   bool VisitNode(AST::BoolLiteral&) override;
   bool VisitNode(AST::Expr&) override;
   bool VisitNode(AST::MultiDimSpans&) override;

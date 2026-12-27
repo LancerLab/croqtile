@@ -574,6 +574,64 @@ bool TypeInference::Visit(AST::VectorMemory& n) {
   return true;
 }
 
+bool TypeInference::Visit(AST::VectorCursor& n) {
+  TraceEachVisit(n);
+  auto address_ty = NodeType(*n.Address());
+  auto address_scalar = dyn_cast<ScalarType>(address_ty);
+  if (!address_scalar) {
+    SetNodeType(n, MakeUnknownType());
+    cur_type = n.GetType();
+    return false;
+  }
+  auto lane_count = n.LaneCount();
+  if (!lane_count) {
+    for (auto& index : n.Address()->GetIndices())
+      if (auto vty = dyn_cast<VectorType>(NodeType(*index)))
+        lane_count = vty->ElemCount();
+  }
+  if (!lane_count) {
+    SetNodeType(n, MakeUnknownType());
+    cur_type = n.GetType();
+    return false;
+  }
+  auto storage = address_scalar->GetStorage();
+  if (auto spanned =
+          GetSpannedType(SSTab().LookupSymbol(n.Address()->GetDataName())))
+    storage = spanned->GetStorage();
+  n.SetLaneCount(lane_count);
+  SetNodeType(n, MakeVectorCursorType(address_scalar->GetBaseType(), lane_count,
+                                      storage, n.Address()->GetDataName(),
+                                      n.StrideCount()));
+  cur_type = n.GetType();
+  return true;
+}
+
+bool TypeInference::Visit(AST::VectorCursorMemory& n) {
+  TraceEachVisit(n);
+  if (n.IsStore()) {
+    SetNodeType(n, MakeNoValueType());
+    cur_type.reset();
+    return true;
+  }
+  auto cursor_ty =
+      dyn_cast<VectorCursorType>(SSTab().LookupSymbol(n.Cursor()->name));
+  if (!cursor_ty) {
+    SetNodeType(n, MakeUnknownType());
+    cur_type = n.GetType();
+    return false;
+  }
+  SetNodeType(n, MakeVectorType(cursor_ty->ElemType(), cursor_ty->LaneCount()));
+  cur_type = n.GetType();
+  return true;
+}
+
+bool TypeInference::Visit(AST::VectorCursorStride& n) {
+  TraceEachVisit(n);
+  SetNodeType(n, MakeNoValueType());
+  cur_type.reset();
+  return true;
+}
+
 // ituple override operator "=" for definition
 bool TypeInference::Visit(AST::Assignment& n) {
   TraceEachVisit(n);

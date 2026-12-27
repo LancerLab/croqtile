@@ -220,6 +220,25 @@ bool BufferAccessAnalyzer::Visit(AST::VectorMemory& n) {
   return true;
 }
 
+bool BufferAccessAnalyzer::Visit(AST::VectorCursorMemory& n) {
+  auto cursor_id = n.Cursor();
+  auto operands = GetAllSymbolicOperands(&n);
+  auto cty = cursor_id
+                 ? dyn_cast<VectorCursorType>(GetSymbolType(cursor_id->name))
+                 : nullptr;
+  if (!cty) {
+    RecordAll(AccessKind::READ, &n, operands, AccessEntity::THREADS);
+    return true;
+  }
+  const auto data_name = cty->DataName();
+  operands.erase(Scoped(cursor_id->name));
+  operands.erase(Scoped(data_name));
+  RecordAll(AccessKind::READ, &n, operands, AccessEntity::THREADS);
+  Record(n.IsLoad() ? AccessKind::READ : AccessKind::WRITE, &n, data_name,
+         AccessEntity::THREADS);
+  return true;
+}
+
 bool BufferAccessAnalyzer::Visit(AST::DMA& n) {
   if (n.IsDummy()) return true; // `.any` future has no source/destination.
 
