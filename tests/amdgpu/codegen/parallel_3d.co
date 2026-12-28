@@ -24,3 +24,6 @@ __co__ void test_3d_thread(f32 [24] a) {
 // CHECK: __vid_tid_x = __vid_tid / 3 / 4
 // CHECK: __vid_tid_y = __vid_tid / 4 % 3
 // CHECK: __vid_tid_z = __vid_tid % 4
+// Host launch flattens the thread dimensions into blockDim.x.
+// CHECK: dim3 __grid(1, 1, 1)
+// CHECK: dim3 __block(24, 1, 1)

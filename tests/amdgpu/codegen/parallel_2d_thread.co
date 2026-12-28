@@ -1,0 +1,16 @@
+// RUN: choreo -es -n -t hip -arch=gfx1030 %s 2>&1 | FileCheck %s
+
+// --- 2D thread-level parallel ---
+__co__ void test_2d_thread(f32 [32] a) {
+  parallel {x, y} by [4, 8] : thread {
+    a.at(x * 8 + y) = 1.0;
+  }
+}
+
+// CHECK: __global__ void __choreo_device_test_2d_thread
+// CHECK: __vid_tid = threadIdx.x
+// CHECK: __vid_tid_x = __vid_tid / 8
+// CHECK: __vid_tid_y = __vid_tid % 8
+// Host launch flattens the thread dimensions into blockDim.x.
+// CHECK: dim3 __grid(1, 1, 1)
+// CHECK: dim3 __block(32, 1, 1)
