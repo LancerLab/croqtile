@@ -615,17 +615,19 @@ verify_spmm_sampled(A& dense_lhs, B& rhs, C& res,
 }
 
 namespace utils {
-template <typename U>
-__co_host__ inline void fill_random(U* array, size_t N, U lb, U ub) {
+template <typename U, typename OffsetFn>
+__co_host__ inline void fill_random(U* array, size_t N, U lb, U ub,
+                                    OffsetFn&& offset) {
   std::random_device rd;
   std::mt19937 gen(rd());
+  auto assign = [&](size_t i, U value) { array[offset(i)] = value; };
 
   if constexpr (std::is_integral<U>::value) {
     std::uniform_int_distribution<U> dist(lb, ub);
-    std::generate_n(array, N, [&]() { return dist(gen); });
+    for (size_t i = 0; i < N; ++i) assign(i, dist(gen));
   } else if constexpr (std::is_floating_point<U>::value) {
     std::uniform_real_distribution<U> dist(lb, ub);
-    std::generate_n(array, N, [&]() { return dist(gen); });
+    for (size_t i = 0; i < N; ++i) assign(i, dist(gen));
   } else if constexpr (std::is_same<U, f16>::value ||
                        std::is_same<U, bf16>::value ||
 #ifdef __CHOREO_TARGET_NATIVE_TF32_SUPPORT__
@@ -644,7 +646,7 @@ __co_host__ inline void fill_random(U* array, size_t N, U lb, U ub) {
 #endif
                        false) {
     std::uniform_real_distribution<float> dist(to_f32(lb), to_f32(ub));
-    std::generate_n(array, N, [&]() { return U(dist(gen)); });
+    for (size_t i = 0; i < N; ++i) assign(i, U(dist(gen)));
   } else if constexpr (
 #ifdef __CHOREO_TARGET_NATIVE_SUB_BYTE_INTEGRAL_SUPPORT__
       std::is_same<U, uint4b_t>::value || std::is_same<U, uint6b_t>::value ||
@@ -654,10 +656,15 @@ __co_host__ inline void fill_random(U* array, size_t N, U lb, U ub) {
 #endif
       false) {
     std::uniform_int_distribution<int> dist((int)lb, (int)ub);
-    std::generate_n(array, N, [&]() { return U(dist(gen)); });
+    for (size_t i = 0; i < N; ++i) assign(i, U(dist(gen)));
   } else {
     static_assert(sizeof(U) == 0, "Unsupported type for fill_random.");
   }
+}
+
+template <typename U>
+__co_host__ inline void fill_random(U* array, size_t N, U lb, U ub) {
+  fill_random(array, N, lb, ub, [](size_t i) { return i; });
 }
 
 // Helper to check if a value is zero
@@ -871,9 +878,9 @@ public:
 
   template <typename U>
   __co_host__ void fill_random(U lb, U ub) {
-    for (size_t i = 0; i < element_count(); ++i)
-      utils::fill_random(ptr + flat_offset(i), 1, static_cast<T>(lb),
-                         static_cast<T>(ub));
+    utils::fill_random(ptr, element_count(), static_cast<T>(lb),
+                       static_cast<T>(ub),
+                       [this](size_t i) { return flat_offset(i); });
   }
 
   // FP8-friendly random fill with float bounds.
@@ -881,14 +888,14 @@ public:
 #ifdef __CHOREO_TARGET_NATIVE_FP8_SUPPORT__
     if constexpr (std::is_same<T, f8_e4m3>::value ||
                   std::is_same<T, f8_e5m2>::value) {
-      for (size_t i = 0; i < element_count(); ++i)
-        utils::fill_random(ptr + flat_offset(i), 1, T(lb), T(ub));
+      utils::fill_random(ptr, element_count(), T(lb), T(ub),
+                         [this](size_t i) { return flat_offset(i); });
       return;
     }
 #endif
-    for (size_t i = 0; i < element_count(); ++i)
-      utils::fill_random(ptr + flat_offset(i), 1, static_cast<T>(lb),
-                         static_cast<T>(ub));
+    utils::fill_random(ptr, element_count(), static_cast<T>(lb),
+                       static_cast<T>(ub),
+                       [this](size_t i) { return flat_offset(i); });
   }
 };
 
