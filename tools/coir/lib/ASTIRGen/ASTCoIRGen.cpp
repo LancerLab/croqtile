@@ -886,8 +886,6 @@ bool ASTCoIRGen::BeforeVisitImpl(AST::Node& n) {
   } else if (isa<AST::ParallelBy>(&n) || isa<AST::ForeachBlock>(&n) ||
              isa<AST::WithBlock>(&n) || isa<AST::InThreadsBlock>(&n)) {
     PushScope();
-  } else if (auto* asgn = dyn_cast<AST::Assignment>(&n)) {
-    if (!asgn->AssignToDataElement()) pendingDmaAssignName = asgn->GetName();
   }
   EmitNodeAssertions(&n);
   return true;
@@ -4078,8 +4076,6 @@ bool ASTCoIRGen::Visit(AST::DMA& dma) {
   // Determine the future name up front so the destination can be redirected
   // through the future's current data buffer (see below).
   auto futureName = dma.future;
-  if (futureName.empty() && !pendingDmaAssignName.empty())
-    futureName = pendingDmaAssignName;
 
   // For an async DMA assigned to a named future, the destination is the
   // future's CURRENT data buffer (re-bound by swap()/rotate() each iteration),
@@ -4214,7 +4210,6 @@ bool ASTCoIRGen::Visit(AST::DMA& dma) {
       MapValue(futureName + ".data", dstVal);
     }
   }
-  pendingDmaAssignName.clear();
 
   return true;
 }

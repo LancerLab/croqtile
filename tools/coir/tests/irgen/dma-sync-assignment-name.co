@@ -1,0 +1,20 @@
+// RUN: co2ir %s | FileCheck %s
+
+// IRGen regression test: an ordinary scalar assignment must not leak its LHS
+// name into a following synchronous DMA copy.
+
+// CHECK-LABEL: coir.kernel @sync_dma_assignment_name
+// CHECK: [[IDX:%[0-9]+]] = arith.addi
+// CHECK: coir.dma.copy
+// CHECK: coir.wait
+// CHECK: arith.index_cast [[IDX]] : i32 to index
+// CHECK: coir.tensor.store_elem
+
+__co__ void sync_dma_assignment_name(s32 [128] input, s32 [128] output) {
+  parallel p by 1 {
+    s32 idx = 0;
+    idx = idx + 1;
+    dma.copy input => output;
+    output.at(idx) = 7;
+  }
+}

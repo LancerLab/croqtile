@@ -98,7 +98,6 @@ private:
   llvm::SmallVector<std::pair<std::string, mlir::Value>> pendingYields;
   unsigned foreachNestDepth = 0;
   llvm::StringMap<int64_t> pendingSpmSizes;
-  std::string pendingDmaAssignName; // enclosing Assignment LHS for sync DMA
   mlir::Value lastSpanAsResult;
 
   struct IfMergeInfo {
