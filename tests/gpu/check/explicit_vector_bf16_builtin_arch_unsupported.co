@@ -1,0 +1,11 @@
+// RUN: not choreo -t cute -arch=sm_70 -sa=CHECK %s 2>&1 | FileCheck %s
+
+__co__ void explicit_vector_bf16_builtin_arch_unsupported() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      x = vec.fill<8>(__to<bf16>(1.0f));
+      y = __min(x, x);
+    }
+}
+
+// CHECK: error: '__min' is not supported by the current target 'cute' (arch: sm_70).

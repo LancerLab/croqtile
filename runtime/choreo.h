@@ -58,6 +58,7 @@
   // clang-format off
   #include <hip/hip_runtime.h>
   #include <hip/hip_fp16.h>
+  #include <hip/hip_bf16.h>
   #include <hip/hip_bfloat16.h>
   // clang-format on
   #define __CHOREO_TARGET_NATIVE_F16_SUPPORT__

@@ -283,7 +283,9 @@ public:
   bool SupportsExplicitVectorType(const ArchId& arch, BaseType element_type,
                                   size_t lane_count) const override {
     if (element_type == BaseType::BOOL) return lane_count >= 2;
-    if (element_type != BaseType::F32 && element_type != BaseType::S32 &&
+    if (element_type == BaseType::BF16 && ArchNum(arch) < 80) return false;
+    if (element_type != BaseType::F32 && element_type != BaseType::F16 &&
+        element_type != BaseType::BF16 && element_type != BaseType::S32 &&
         element_type != BaseType::U32)
       return false;
     return VectorRegisterLayout::Get(GetVectorRegisterBytes(arch),
@@ -314,14 +316,17 @@ public:
       return result;
     }
 
-    if (element_type != BaseType::F32 && element_type != BaseType::S32 &&
-        element_type != BaseType::U32) {
+    if ((element_type == BaseType::BF16 && ArchNum(arch) < 80) ||
+        (element_type != BaseType::F32 && element_type != BaseType::F16 &&
+         element_type != BaseType::BF16 && element_type != BaseType::S32 &&
+         element_type != BaseType::U32)) {
       result.reason = "unsupported_vector_element_type";
       return result;
     }
 
+    const size_t element_bytes = SizeOf(element_type);
     auto layout = GetVectorRegisterLayoutInfo(GetVectorRegisterBytes(arch),
-                                              SizeOf(element_type), lane_count);
+                                              element_bytes, lane_count);
     if (!layout) {
       result.reason = "unsupported_vector_width";
       return result;
@@ -339,15 +344,17 @@ public:
     return result;
   }
 
-  bool IsArithBuiltinSupported(const ArchId& /*arch*/, const std::string& name,
+  bool IsArithBuiltinSupported(const ArchId& arch, const std::string& name,
                                bool is_vector,
                                BaseType element_type) const override {
     if (!is_vector) return true;
+    if (element_type == BaseType::BF16 && ArchNum(arch) < 80) return false;
+    const bool is_float = IsFloatType(element_type);
     if (name == "__min" || name == "__max")
-      return element_type == BaseType::F32 || element_type == BaseType::S32 ||
+      return is_float || element_type == BaseType::S32 ||
              element_type == BaseType::U32;
-    if (element_type != BaseType::F32) return false;
-    // Lane-wise float math builtins with an available runtime implementation.
+    if (!is_float) return false;
+    // Float math builtins with a scalar or packed-pair runtime lowering.
     return name == "__exp2f" || name == "__sqrt" || name == "__rsqrt" ||
            name == "__fabs" || name == "__fmaf";
   }

@@ -1,0 +1,33 @@
+// RUN: choreo -t hip -arch=gfx1030 -es %s -o - | FileCheck %s
+
+__co__ void explicit_vector_f16_bf16() {
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f16[8] hbuf;
+      local bf16[8] bbuf;
+      local f16[8] hout;
+      local bf16[8] bout;
+      h = vec.load<8>(hbuf.at(0));
+      b = vec.load<8>(bbuf.at(0));
+      hm = __min(h, __to<f16>(1.0f));
+      bf = __fmaf(b, __to<bf16>(2.0f), __to<bf16>(1.0f));
+      ha = __fabs(-hm);
+      hs = __sqrt(ha);
+      iw = vec.iota<8>(1);
+      hmix = __min(h, iw);
+      bmix = __min(b, iw);
+      vec.store<8>(hout.at(0), hs + hmix);
+      vec.store<8>(bout.at(0), bf + bmix);
+    }
+}
+
+// CHECK: choreo::vec::simd<__half, 8> h = choreo::vec::native_load<__half, 8>(
+// CHECK: choreo::vec::simd<hip_bfloat16, 8> b = choreo::vec::native_load<hip_bfloat16, 8>(
+// CHECK: choreo::vec::min
+// CHECK: choreo::vec::fma
+// CHECK: choreo::vec::abs
+// CHECK: choreo::vec::sqrt
+// CHECK: choreo::vec::cast<__half>(a1)
+// CHECK: choreo::vec::cast<hip_bfloat16>(a1)
+// CHECK: choreo::vec::native_store<__half, 8>(
+// CHECK: choreo::vec::native_store<hip_bfloat16, 8>(

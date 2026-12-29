@@ -12092,10 +12092,67 @@ const std::string CuteCodeGen::CallSTR(AST::Call& n) const {
 
   if (n.IsArith()) {
     if (auto vty = dyn_cast<VectorType>(n.GetType())) {
-      auto scalar_name = func_name(n.function->name);
       auto result_type = "choreo::vec::simd<" +
                          std::string(NameBaseType(vty->ElemType())) + ", " +
                          std::to_string(vty->ElemCount()) + ">";
+      if (vty->ElemType() == BaseType::F16 ||
+          vty->ElemType() == BaseType::BF16) {
+        const auto* elem = NameBaseType(vty->ElemType());
+        const auto lanes = std::to_string(vty->ElemCount());
+        const auto& args = n.GetArguments();
+        auto arg_ref = [&](size_t i) -> std::string {
+          auto& arg = args[i];
+          std::string ref = "a" + std::to_string(i);
+          if (auto arg_vty = dyn_cast<VectorType>(NodeType(*arg))) {
+            if (arg_vty->ElemType() != vty->ElemType())
+              ref = "choreo::vec::cast<" + std::string(elem) + ">(" + ref + ")";
+          } else {
+            ref = "choreo::vec::splat<" + std::string(elem) + ", " + lanes +
+                  ">(" + ref + ")";
+          }
+          return ref;
+        };
+        auto fold = [&](const std::string& fn) -> std::string {
+          std::string expr = arg_ref(0);
+          for (size_t i = 1; i < args.size(); ++i)
+            expr = "choreo::vec::" + fn + "(" + expr + ", " + arg_ref(i) + ")";
+          return expr;
+        };
+        std::string body;
+        const auto& fname = n.function->name;
+        if (args.empty()) {
+          // No arguments: leave body empty and use the generic path.
+        } else if (fname == "__min" || fname == "__max") {
+          body = fold(fname == "__min" ? "min" : "max");
+        } else if (fname == "__fmaf" && args.size() == 3) {
+          body = "choreo::vec::fma(" + arg_ref(0) + ", " + arg_ref(1) + ", " +
+                 arg_ref(2) + ")";
+        } else if (fname == "__fabs" && args.size() == 1) {
+          body = "choreo::vec::abs(" + arg_ref(0) + ")";
+        } else if (fname == "__exp2f" && args.size() == 1) {
+          body = "choreo::vec::exp2(" + arg_ref(0) + ")";
+        } else if (fname == "__sqrt" && args.size() == 1) {
+          body = "choreo::vec::sqrt(" + arg_ref(0) + ")";
+        } else if (fname == "__rsqrt" && args.size() == 1) {
+          body = "choreo::vec::rsqrt(" + arg_ref(0) + ")";
+        }
+        if (!body.empty()) {
+          std::ostringstream expr;
+          expr << "[](";
+          for (size_t i = 0; i < args.size(); ++i) {
+            if (i) expr << ", ";
+            expr << "auto&& a" << i;
+          }
+          expr << ") -> " << result_type << " { return " << body << "; }(";
+          for (size_t i = 0; i < args.size(); ++i) {
+            if (i) expr << ", ";
+            expr << OpExprSTR(args[i], "", true, IsHost());
+          }
+          expr << ")";
+          return expr.str();
+        }
+      }
+      auto scalar_name = func_name(n.function->name);
       std::ostringstream lanes;
       lanes << "[](";
       for (size_t arg_index = 0; arg_index < n.GetArguments().size();

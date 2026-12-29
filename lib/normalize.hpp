@@ -685,6 +685,7 @@ public:
       else if (elem == BaseType::F64)
         factor = AST::Make<AST::FloatLiteral>(n.LOC(), -1.0);
       else if (elem != BaseType::S32) {
+        factor = AST::MakeExpr(factor);
         auto cast = GenCastExprNode(elem, BaseType::S32, factor);
         cast->SetExplicit();
         factor = cast;

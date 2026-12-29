@@ -1,0 +1,42 @@
+// REQUIRES: TARGET-GPU
+// RUN: choreo -t cute -gs %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+#include <iostream>
+
+__co__ f32[2, 4] packed_unaligned_e2e() {
+  f32[2, 4] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f16[8] hdata;
+      local bf16[8] bdata;
+      local f16[4] hres;
+      local bf16[4] bres;
+      vec.store<4>(hdata.at(0), __to<f16>(vec.fill<4>(1.0f)));
+      vec.store<4>(hdata.at(4), __to<f16>(vec.fill<4>(2.0f)));
+      h = vec.load<4>(hdata.at(1));
+      vec.store<4>(hres.at(0), h + __to<f16>(3.0f));
+      vec.store<4>(output.at(0, 0), __to<f32>(vec.load<4>(hres.at(0))));
+
+      vec.store<4>(bdata.at(0), __to<bf16>(vec.fill<4>(1.0f)));
+      vec.store<4>(bdata.at(4), __to<bf16>(vec.fill<4>(2.0f)));
+      b = vec.load<4>(bdata.at(1));
+      vec.store<4>(bres.at(0), b + __to<bf16>(3.0f));
+      vec.store<4>(output.at(1, 0), __to<f32>(vec.load<4>(bres.at(0))));
+    }
+  return output;
+}
+
+int main() {
+  auto output = packed_unaligned_e2e();
+  float expected[4] = {4.0f, 4.0f, 4.0f, 5.0f};
+  bool passed = true;
+  for (int r = 0; r < 2; ++r)
+    for (int c = 0; c < 4; ++c)
+      passed = passed && output[r][c] == expected[c];
+  std::cout << (passed ? "PASS: explicit-vector-packed-unaligned"
+                       : "FAIL: explicit-vector-packed-unaligned")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: explicit-vector-packed-unaligned

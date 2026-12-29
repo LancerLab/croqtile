@@ -1,0 +1,133 @@
+// REQUIRES: TARGET-AMDGPU
+// RUN: choreo -gs %target %amdgpu_arch %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+
+__co__ f32[13, 8] packed_f16_e2e(f32[8] input) {
+  f32[13, 8] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local f16[8] buf;
+      x = __to<f16>(vec.load<8>(input.at(0)));
+      vec.store<8>(buf.at(0), x);
+      v = vec.load<8>(buf.at(0));
+      add = v + __to<f16>(1.0f);
+      sub = v - __to<f16>(2.0f);
+      mul = v * __to<f16>(2.0f);
+      div = v / __to<f16>(2.0f);
+      fma = __fmaf(v, __to<f16>(2.0f), __to<f16>(1.0f));
+      mn = __min(v, __to<f16>(0.0f));
+      mx = __max(v, __to<f16>(0.0f));
+      ab = __fabs(v);
+      sq = __sqrt(ab);
+      rs = __rsqrt(vec.fill<8>(__to<f16>(4.0f)));
+      ex = __exp2f(vec.fill<8>(__to<f16>(2.0f)));
+      mask = v < __to<f16>(0.0f);
+      sel = mask ? __to<f16>(10.0f) : v;
+      mix = __min(v, vec.iota<8>(0));
+      vec.store<8>(output.at(0, 0), __to<f32>(v));
+      vec.store<8>(output.at(1, 0), __to<f32>(add));
+      vec.store<8>(output.at(2, 0), __to<f32>(sub));
+      vec.store<8>(output.at(3, 0), __to<f32>(mul));
+      vec.store<8>(output.at(4, 0), __to<f32>(div));
+      vec.store<8>(output.at(5, 0), __to<f32>(fma));
+      vec.store<8>(output.at(6, 0), __to<f32>(mn));
+      vec.store<8>(output.at(7, 0), __to<f32>(mx));
+      vec.store<8>(output.at(8, 0), __to<f32>(ab));
+      vec.store<8>(output.at(9, 0), __to<f32>(sq));
+      vec.store<8>(output.at(10, 0), __to<f32>(rs + ex));
+      vec.store<8>(output.at(11, 0), __to<f32>(sel));
+      vec.store<8>(output.at(12, 0), __to<f32>(mix));
+    }
+  return output;
+}
+
+__co__ f32[13, 8] packed_bf16_e2e(f32[8] input) {
+  f32[13, 8] output;
+  parallel p by 1 : block
+    parallel t by 1 : thread {
+      local bf16[8] buf;
+      x = __to<bf16>(vec.load<8>(input.at(0)));
+      vec.store<8>(buf.at(0), x);
+      v = vec.load<8>(buf.at(0));
+      add = v + __to<bf16>(1.0f);
+      sub = v - __to<bf16>(2.0f);
+      mul = v * __to<bf16>(2.0f);
+      div = v / __to<bf16>(2.0f);
+      fma = __fmaf(v, __to<bf16>(2.0f), __to<bf16>(1.0f));
+      mn = __min(v, __to<bf16>(0.0f));
+      mx = __max(v, __to<bf16>(0.0f));
+      ab = __fabs(v);
+      sq = __sqrt(ab);
+      rs = __rsqrt(vec.fill<8>(__to<bf16>(4.0f)));
+      ex = __exp2f(vec.fill<8>(__to<bf16>(2.0f)));
+      mask = v < __to<bf16>(0.0f);
+      sel = mask ? __to<bf16>(10.0f) : v;
+      mix = __min(v, vec.iota<8>(0));
+      vec.store<8>(output.at(0, 0), __to<f32>(v));
+      vec.store<8>(output.at(1, 0), __to<f32>(add));
+      vec.store<8>(output.at(2, 0), __to<f32>(sub));
+      vec.store<8>(output.at(3, 0), __to<f32>(mul));
+      vec.store<8>(output.at(4, 0), __to<f32>(div));
+      vec.store<8>(output.at(5, 0), __to<f32>(fma));
+      vec.store<8>(output.at(6, 0), __to<f32>(mn));
+      vec.store<8>(output.at(7, 0), __to<f32>(mx));
+      vec.store<8>(output.at(8, 0), __to<f32>(ab));
+      vec.store<8>(output.at(9, 0), __to<f32>(sq));
+      vec.store<8>(output.at(10, 0), __to<f32>(rs + ex));
+      vec.store<8>(output.at(11, 0), __to<f32>(sel));
+      vec.store<8>(output.at(12, 0), __to<f32>(mix));
+    }
+  return output;
+}
+
+bool check_packed(const char* name, const float* output, bool is_bf16) {
+  const float input[8] = {1.0f,  -2.0f, 3.0f, -4.0f,
+                          0.5f,  0.0f,  -2.5f, 1.5f};
+  const float tol = is_bf16 ? 0.15f : 0.03f;
+  bool passed = true;
+  for (int r = 0; r < 13; ++r) {
+    for (int c = 0; c < 8; ++c) {
+      const float x = input[c];
+      float expected = 0.0f;
+      switch (r) {
+      case 0: expected = x; break;
+      case 1: expected = x + 1.0f; break;
+      case 2: expected = x - 2.0f; break;
+      case 3: expected = x * 2.0f; break;
+      case 4: expected = x / 2.0f; break;
+      case 5: expected = x * 2.0f + 1.0f; break;
+      case 6: expected = std::min(x, 0.0f); break;
+      case 7: expected = std::max(x, 0.0f); break;
+      case 8: expected = std::fabs(x); break;
+      case 9: expected = std::sqrt(std::fabs(x)); break;
+      case 10: expected = 4.5f; break;
+      case 11: expected = x < 0.0f ? 10.0f : x; break;
+      case 12: expected = std::min(x, static_cast<float>(c)); break;
+      }
+      const float got = output[r * 8 + c];
+      if (std::fabs(got - expected) > tol) {
+        std::cerr << name << " mismatch at row " << r << " lane " << c
+                  << ": got " << got << ", expected " << expected << "\n";
+        passed = false;
+      }
+    }
+  }
+  return passed;
+}
+
+int main() {
+  float input[8] = {1.0f, -2.0f, 3.0f, -4.0f, 0.5f, 0.0f, -2.5f, 1.5f};
+  auto f16_out = packed_f16_e2e(choreo::make_spanview(input));
+  bool passed = check_packed("f16", f16_out.data(), false);
+  auto bf16_out = packed_bf16_e2e(choreo::make_spanview(input));
+  passed = passed && check_packed("bf16", bf16_out.data(), true);
+  std::cout << (passed ? "PASS: explicit-vector-f16-bf16"
+                       : "FAIL: explicit-vector-f16-bf16")
+            << std::endl;
+  return passed ? 0 : 1;
+}
+
+// CHECK: PASS: explicit-vector-f16-bf16
