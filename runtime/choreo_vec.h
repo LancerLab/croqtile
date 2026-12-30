@@ -1,7 +1,7 @@
 #ifndef __CHOREO_VEC_RUNTIME_H__
 #define __CHOREO_VEC_RUNTIME_H__
 
-// Fixed-length logical vector values used by the explicit vec DSL.
+// Fixed-length logical vector values used by the explicit vector extension.
 //
 // This header provides value semantics plus an aligned native load/store fast
 // path. Gather/scatter, masked-memory lowering, and target builtins remain the

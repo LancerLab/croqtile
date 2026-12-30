@@ -1,11 +1,11 @@
-# Explicit Vectors
+# Explicit Vector Extension
 
 ## Overview
 
-Croqtile provides an explicit vector DSL for targets that expose vector
-registers and vector memory operations. The DSL is built from logical vector
-values, ordinary Croqtile expressions, and explicit vector memory accesses.
-Target layout and legal widths are checked by the backend.
+Croqtile provides an explicit vector extension for targets that expose vector
+registers and vector memory operations. The extension is built from logical
+vector values, ordinary Croqtile expressions, and explicit vector memory
+accesses. Target layout and legal widths are checked by the backend.
 
 ## Constructors
 
@@ -49,6 +49,33 @@ converted = __to<f32>(selected);
 - A mutable vector variable can be reassigned, but its lane count and element
   type cannot change.
 
+## Element types and operations
+
+Explicit vector element types are target-dependent. The target capability
+queries decide whether an element type and lane count are legal before code
+generation. On the CUDA and HIP explicit-vector backends, the supported payload
+types are `f32`, `f16`, `bf16`, `s32`, and `u32`, with boolean masks. Support can
+vary by architecture: for example, NVIDIA targets require `sm_80` or newer for
+explicit `bf16` vectors.
+
+- Arithmetic (`+`, `-`, `*`, `/`), unary `-`, and comparisons apply lane by lane.
+- `__to<T>(vector_value)` converts all lanes. Vector arguments to numeric
+  builtins are converted to the promoted result element type, while scalar
+  arguments broadcast.
+- Vector forms of target-supported numeric builtins use the same names as their
+  scalar forms. On CUDA and HIP explicit-vector backends, these include
+  `__min`, `__max`, `__fmaf`, `__fabs`, `__exp2f`, `__sqrt`, and `__rsqrt` for
+  floating-point payloads, and `__min`/`__max` for `s32`/`u32`.
+- A target that does not implement an element type, builtin, or address form
+  rejects it with a diagnostic rather than silently scalarizing it.
+
+For packed `f16`/`bf16` values, arithmetic and supported builtins use pair
+operations when the lane count is even and the target provides them; otherwise
+they use lane-wise semantics. Aligned contiguous loads and stores use native
+2-, 4-, or 8-lane transactions when the target and pointer alignment permit,
+and fall back to lane-wise accesses for other widths or unaligned addresses.
+Both paths preserve the same lane semantics.
+
 ## Vector memory access
 
 The canonical form refers to a scalar data element. The vector length may be
@@ -85,12 +112,19 @@ compiler reports that the vector length cannot be inferred and asks for `<N>`.
 
 ## Target limits
 
-- Only targets that advertise explicit vector support accept this DSL.
+- Only targets that advertise explicit vector support accept this extension.
 - `N` must have a legal representation for the selected target and element type.
   Targets may accept partial-register values and one, two, or four register
   groups.
 - Unsupported widths and element types produce a source diagnostic rather than
   reaching code generation.
+- Target capability queries are authoritative for element types, legal widths,
+  masked or indirect memory access, and vector numeric builtins. A target that
+  does not provide an efficient lowering should reject the form instead of
+  falling back to an unexpected scalarized implementation.
+- The current CUDA and HIP explicit-vector backends accept contiguous,
+  unmasked vector memory accesses. Masked and indirect vector memory accesses
+  require a dedicated target lowering.
 - Alignment, masking, and contiguous versus indirect access may affect which
   target operation is selected, but do not change the source semantics.
 - Vector parameters, vector returns, lane extraction/insertion, and a public

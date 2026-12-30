@@ -1,8 +1,29 @@
 # Release Notes
 
-## Explicit vector DSL syntax update
+## Packed `f16` and `bf16` explicit vectors
 
-The explicit vector DSL has a canonical, pointer-free memory syntax with
+Explicit vectors now support packed 16-bit floating-point payloads on CUDA and
+HIP targets:
+
+- `f32`, `f16`, `bf16`, `s32`, and `u32` explicit-vector element types are
+  supported where the target architecture permits them. NVIDIA targets require
+  `sm_80` or newer for explicit `bf16` vectors.
+- Vector forms of `__min`, `__max`, `__fmaf`, `__fabs`, `__exp2f`, `__sqrt`,
+  and `__rsqrt` are available for floating-point vectors, with `__min`/`__max`
+  also available for `s32` and `u32`.
+- `f16`/`bf16` arithmetic and builtins use packed pair operations on even lane
+  counts and lane-wise fallback otherwise.
+- Aligned contiguous `f16`/`bf16` loads and stores use native 2-, 4-, or 8-lane
+  transactions when possible; unaligned accesses and other widths fall back to
+  lane-wise accesses with identical semantics.
+- Mixed-element vector arguments to supported numeric builtins are converted to
+  the promoted result element type, while scalar arguments broadcast.
+
+See [Explicit Vector Extension](vector-ext.md) and [Numerics](numerics.md) for details.
+
+## Explicit vector extension syntax update
+
+The explicit vector extension has a canonical, pointer-free memory syntax with
 explicit or inferred vector length:
 
 ```choreo
@@ -40,4 +61,4 @@ The following additions are part of the same update:
   to the parenthesized legacy form; it does not add `<N>` or convert
   vector-indexed addresses into canonical scalar-address form.
 
-See [Explicit Vectors](vector-dsl.md) for the complete syntax and semantics.
+See [Explicit Vector Extension](vector-ext.md) for the complete syntax and semantics.

@@ -38,8 +38,33 @@ lane = vec.iota<width / 2>;
 Width expressions support `+`, `-`, `*`, `/`, `%`, parentheses, and native type
 sizes such as `|f32|`. Mutable scalars and runtime parameters are rejected.
 
-See [Explicit Vectors](vector-dsl.md) for constructors, memory access, masks,
+See [Explicit Vector Extension](vector-ext.md) for constructors, memory access, masks,
 mutability, target limits, and compatibility.
+
+## Explicit Vector Numeric Builtins
+
+On targets with explicit-vector support, numeric builtins operate lane-wise and
+use the same spelling as scalar calls. Supported element types and operations
+are target-dependent and are validated by the target capability queries before
+code generation. On the CUDA and HIP explicit-vector backends:
+
+| Builtin | Explicit vector payloads |
+|---------|--------------------------|
+| `__min`, `__max` | `f32`, `f16`, `bf16`, `s32`, `u32` |
+| `__fmaf` | `f32`, `f16`, `bf16` |
+| `__fabs` | `f32`, `f16`, `bf16` |
+| `__exp2f` | `f32`, `f16`, `bf16` |
+| `__sqrt` | `f32`, `f16`, `bf16` |
+| `__rsqrt` | `f32`, `f16`, `bf16` |
+
+- Scalar arguments broadcast to all lanes.
+- Vector arguments are converted to the promoted result element type before the
+  operation is applied.
+- `f16` and `bf16` values use packed pair operations when the lane count is
+  even, and lane-wise fallback otherwise. NVIDIA targets require `sm_80` or
+  newer for explicit `bf16` vectors.
+- Unsupported builtins, element types, or architecture combinations produce a
+  source diagnostic rather than reaching code generation.
 
 ## Built-in Numeric Functions
 

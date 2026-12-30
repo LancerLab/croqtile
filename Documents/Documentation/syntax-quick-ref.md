@@ -119,8 +119,10 @@ Omitting `: strides` keeps the dense row-major layout.
 | `vec.store(buffer.at(coords), value)` | Vector store, inferred `N` |
 | `vec.store(buffer.at(coords), value, mask)` | Masked vector store, inferred `N` |
 
-See [Explicit Vectors](vector-dsl.md) for address, mask, mutability, and
-compatibility details.
+Target support, legal element types and widths, masked or indirect memory
+forms, and vector numeric builtins are target-dependent. See
+[Explicit Vector Extension](vector-ext.md) and [Numerics](numerics.md) for address,
+mask, mutability, target-limit, and builtin details.
 
 ## Fill
 

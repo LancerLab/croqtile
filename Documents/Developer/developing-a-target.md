@@ -109,6 +109,31 @@ width. A level whose width is adaptive (for example, subthreads per group on
 some targets) leaves the allocated width at 0 and uses the declared count at
 launch.
 
+### Explicit Vector Capabilities
+
+A target opts into the explicit vector extension through the vector capability
+queries on `Target`:
+
+- `SupportsExplicitVector(arch)`
+- `SupportsExplicitVectorMemory(arch, kind, mask_mode)`
+- `SupportsExplicitVectorType(arch, element_type, lane_count)`
+- `GetExplicitVectorTypeSupport(arch, role, element_type, lane_count, payload)`
+- `IsArithBuiltinSupported(arch, name, is_vector, element_type)`
+
+These queries are checked before code generation and must be architecture-aware.
+For example, CUDA explicit `bf16` vectors are only valid on `sm_80` and newer.
+Reject element types, widths, address forms, and builtins that the backend cannot
+lower efficiently instead of accepting them and silently scalarizing.
+
+The shared `choreo::vec` runtime (`runtime/choreo_vec.h`) provides the value
+model (`simd`, `mask`), constructors, lane-wise operations, conversions, packed
+`f16`/`bf16` pair helpers, shared vector math helpers, and aligned native
+load/store with lane-wise fallback. CUDA and HIP codegen emit `choreo::vec`
+values and install this header in the generated build tree. Targets with a
+native vector representation may keep their own lowering, but must still answer
+the capability queries so source validation matches what code generation can
+implement.
+
 ---
 
 ## Step 3: Implement Code Generation

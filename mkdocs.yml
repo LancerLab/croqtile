@@ -52,7 +52,7 @@ nav:
   - "Part E -- Compute Primitives":
     - MMA: mma.md
     - Numerics: numerics.md
-    - Explicit Vectors: vector-dsl.md
+    - Explicit Vector Extension: vector-ext.md
   - "Part F -- Synchronization and Async":
     - Events: events.md
     - Futures and Async: futures-and-async.md

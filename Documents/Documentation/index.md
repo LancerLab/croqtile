@@ -44,7 +44,7 @@ This reference (level-2) is for readers who want to understand the language in d
 
 17. [MMA](mma.md) -- Matrix multiply-accumulate: `fill`, `load`, `row.col`, `op`, `store`
 18. [Numerics](numerics.md) -- Builtin functions, transcendentals, type promotion, float variants
-19. [Explicit Vectors](vector-dsl.md) -- Vector values, memory access, masks, constructors, and compatibility
+19. [Explicit Vector Extension](vector-ext.md) -- Vector values, memory access, masks, constructors, and compatibility
 20. [Atomic Operations](atomic-operations.md) -- `__atomic_add`, `__atomic_cas`, etc., per-arch type support
 
 ### Part F -- Synchronization and Async
