@@ -12039,7 +12039,6 @@ const std::string CuteCodeGen::OpExprSTR(AST::ptr<AST::Node> e,
       return EmitUniformFragmentAccess(ca, is_host);
     return ValueSTR(TileAddr(ca, is_host));
   } else if (auto c = dyn_cast<AST::Call>(e)) {
-    assert(!is_host);
     return CallSTR(*c);
   } else if (isa<AST::DataType>(e)) {
     return NameBaseType(e->GetType()->GetBaseType());
