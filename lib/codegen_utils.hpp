@@ -71,6 +71,19 @@ inline bool IsFlatContiguousLayout(const Shape& shape,
   return true;
 }
 
+// A flat DMA must also traverse the source-shaped region of the destination
+// contiguously. For [2,3] -> [2,5] the destination row stride is 5, not 3.
+// Checking the prefix with the source shape keeps outer-only growth and
+// singleton dimensions eligible for the flat path.
+inline bool IsFlatCopyLayout(const Shape& from_shape,
+                             const ValueList& from_strides,
+                             const Shape& to_shape,
+                             const ValueList& to_strides) {
+  return IsFlatContiguousLayout(from_shape, from_strides) &&
+         IsFlatContiguousLayout(to_shape, to_strides) &&
+         IsFlatContiguousLayout(from_shape, to_strides);
+}
+
 inline const std::string LevelPred(ParallelLevel pl = ParallelLevel::BLOCK,
                                    int dim = -1) {
   switch (pl) {

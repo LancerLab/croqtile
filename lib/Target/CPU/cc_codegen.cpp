@@ -1199,9 +1199,8 @@ bool CCCodeGen::Visit(AST::DMA& n) {
     // A plain copy writes only the source-shaped prefix. Explicit .zfill
     // additionally clears the destination high side.
     const bool dense_copy =
-        from_sty->GetShape().Rank() == to_sty->GetShape().Rank() &&
-        IsFlatContiguousLayout(from_sty->GetShape(), from_sty->GetStrides()) &&
-        IsFlatContiguousLayout(to_sty->GetShape(), to_sty->GetStrides());
+        IsFlatCopyLayout(from_sty->GetShape(), from_sty->GetStrides(),
+                         to_sty->GetShape(), to_sty->GetStrides());
     if (!dense_copy &&
         from_sty->GetShape().Rank() == to_sty->GetShape().Rank()) {
       static int copy_id = 0;
@@ -1245,12 +1244,10 @@ bool CCCodeGen::Visit(AST::DMA& n) {
       if (n.IsOOBZeroFill()) {
         EmitStridedCopy(to_sty->GetShape(), to_sty->GetStrides(),
                         to_sty->GetStrides(), true);
-      } else {
-        // Copy the source-shaped prefix, addressing both windows with their
-        // declared spans. Prefix copies assume equal rank and S <= D.
-        EmitStridedCopy(from_sty->GetShape(), from_sty->GetStrides(),
-                        to_sty->GetStrides(), false);
       }
+      // Both plain and zero-filled copies write the source-shaped prefix.
+      EmitStridedCopy(from_sty->GetShape(), from_sty->GetStrides(),
+                      to_sty->GetStrides(), false);
       return;
     }
     if (n.IsOOBZeroFill())

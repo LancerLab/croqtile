@@ -1,0 +1,48 @@
+// RUN: choreo -es -t hip -arch=gfx936 %s -o - | FileCheck %s
+// RUN: choreo -es -t hip -arch=gfx1030 %s -o - | FileCheck %s
+// RUN: choreo -es -t hip -arch=gfx1100 %s -o - | FileCheck %s
+
+__co__ void prefix_2d(s32 [2, 3] input, s32 [2, 5] output) {
+  parallel p by 1 : block
+    parallel t by 64 : thread {
+      shared s32 [2, 5] tile;
+      dma.copy input => tile : block;
+      dma.copy tile => output : block;
+      dma.copy.zfill input => tile : block;
+      dma.copy tile => output : block;
+    }
+}
+
+// CHECK-LABEL: __global__ void __choreo_device_prefix_2d
+// CHECK: __d0 = __rem / (3)
+// CHECK: ((int*)tile)[__d0 * 5 + __d1] = ((int*)input)[__d0 * 3 + __d1];
+// CHECK: ((int*)output)[__i] = ((int*)tile)[__i];
+// CHECK: ((int*)tile)[__i] = (int)0;
+// CHECK: __syncthreads();
+// CHECK: ((int*)tile)[__d0 * 5 + __d1] = ((int*)input)[__d0 * 3 + __d1];
+
+// Adding whole rows leaves the copied region contiguous.
+__co__ void outer_grow(s32 [2, 3] input, s32 [4, 3] output) {
+  parallel p by 1 : block
+    parallel t by 64 : thread {
+      shared s32 [4, 3] tile;
+      dma.copy input => tile : block;
+      dma.copy tile => output : block;
+    }
+}
+
+// CHECK-LABEL: __global__ void __choreo_device_outer_grow
+// CHECK: for (size_t __i = threadIdx.x; __i < 24ULL / sizeof(int); __i += blockDim.x)
+// CHECK-NEXT: ((int*)tile)[__i] = ((int*)input)[__i];
+
+__co__ void prefix_3d(s32 [2, 2, 3] input, s32 [2, 4, 5] output) {
+  parallel p by 1 : block
+    parallel t by 64 : thread {
+      shared s32 [2, 4, 5] tile;
+      dma.copy input => tile : block;
+      dma.copy tile => output : block;
+    }
+}
+
+// CHECK-LABEL: __global__ void __choreo_device_prefix_3d
+// CHECK: ((int*)tile)[__d0 * 20 + __d1 * 5 + __d2] = ((int*)input)[__d0 * 6 + __d1 * 3 + __d2];
