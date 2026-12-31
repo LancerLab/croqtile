@@ -397,7 +397,10 @@ void DMAPlan::ResolveDMADecision(const AST::DMA& n,
     while (f_dims.size() > 2) {
       size_t R = f_dims.size();
       // Try to flatten the two innermost dims (pos = R-2).
-      if (can_flatten_pair(f_str, f_dims, R - 2) &&
+      // A wider destination inner axis introduces gaps between source
+      // rows even if both tensors are independently contiguous.
+      if ((n.operation != ".copy" || sbe::ceq(f_dims.back(), t_dims.back())) &&
+          can_flatten_pair(f_str, f_dims, R - 2) &&
           can_flatten_pair(t_str, t_dims, R - 2)) {
         auto f_merged = (f_dims[R - 2] * f_dims[R - 1])->Normalize();
         auto t_merged = (t_dims[R - 2] * t_dims[R - 1])->Normalize();
@@ -415,6 +418,13 @@ void DMAPlan::ResolveDMADecision(const AST::DMA& n,
         f_str.erase(f_str.begin() + R - 2);
         t_str.erase(t_str.begin() + R - 2);
       } else {
+        // A source-bounded batch loop cannot clear extra destination batches.
+        // Keep the original full-rank views for the naive zero-filled copy.
+        if (n.operation == ".copy" && dec.is_zfill &&
+            !sbe::ceq(f_dims[0], t_dims[0])) {
+          dec.batch_dims.clear();
+          return;
+        }
         // Can't flatten -> peel dim-0 as a batch loop.
         dec.batch_dims.push_back(BatchDimInfo{f_dims[0], f_str[0], t_str[0]});
         f_dims.erase(f_dims.begin());
@@ -480,6 +490,12 @@ void DMAPlan::ResolveDMADecision(const AST::DMA& n,
   }();
 
   if (cannot_determine_box) {
+    // A dynamic tail predicate bounds the tile, not the source within it.
+    // Use the exact views when the high side also needs to be cleared.
+    if (n.operation == ".copy" && dec.is_zfill) {
+      if (StaticShapeMismatch(eff_f_shape, eff_t_shape)) return;
+      dec.is_zfill = false;
+    }
     // Dynamic box: choose a fixed [1, TILE_N] tile and emit an explicit loop
     // over dynamic dimensions.  Predication handles partial tail tiles.
     size_t elem_bits = SizeOf(dec.elem_type) * 8;
@@ -800,7 +816,9 @@ void DMAPlan::ResolvePrediction(const AST::DMA& n, DMALoweringDecision& dec,
   auto to_ca = dyn_cast<AST::ChunkAt>(n.GetTo().get());
   assert(to_ca && "ResolvePrediction requires a dest ChunkAt");
 
-  const bool guard_on_dest = (dec.direction == DMADirection::S2G) && !is_pad;
+  // Zero-filled copies predicate on the source in either direction.
+  const bool guard_on_dest = dec.direction == DMADirection::S2G && !is_pad &&
+                             !(n.operation == ".copy" && dec.is_zfill);
   auto outer_bounds = guard_on_dest ? ShapeToValueList(dec.to_parent_shape)
                                     : ShapeToValueList(dec.from_parent_shape);
   auto inner_bounds = guard_on_dest ? ShapeToValueList(dec.to_ca_shape)
@@ -1003,7 +1021,12 @@ void DMAPlan::ResolveTiledParams(const AST::DMA& n, DMALoweringDecision& dec,
   size_t align_bits = std::min(from_align, to_align);
 
   // 2. Determine whether cp.async is eligible.
-  bool enable_cp_async = (dec.direction == DMADirection::G2S &&
+  // The cp.async atoms zero predicated-out elements. A plain prefix must
+  // preserve those positions, including on the runtime alignment fast path.
+  const bool keep_high_side = n.operation == ".copy" && !dec.is_zfill &&
+                              StaticShapeMismatch(dec.from_ca_shape,
+                                                  dec.to_ca_shape);
+  bool enable_cp_async = (!keep_high_side && dec.direction == DMADirection::G2S &&
                           align_bits >= 32 && threads_count % 32 == 0);
   if (enable_cp_async && (threads_count % 32 != 0)) {
     VST_DEBUG(dbgs() << "DMAPlan disabling cp.async: participating thread "
@@ -1016,8 +1039,10 @@ void DMAPlan::ResolveTiledParams(const AST::DMA& n, DMALoweringDecision& dec,
 
   // 3. Search for the best tiled copy configuration (slow path).
   size_t max_vf = (align_bits >= elem_bits) ? align_bits / elem_bits : 1;
+  // A zero fill writes every lane of the box, so it may not be rounded
+  // beyond the destination window.
   auto cfg = SearchTiledConfig(box_m, box_n, threads_count, max_vf, elem_bits,
-                               /*allow_pred=*/true);
+                               /*allow_pred=*/!dec.is_zfill);
   if (!cfg.found) {
     dec.strategy = DMAStrategy::NAIVE_COPY;
     dec.atom = dec.is_async ? CUDA_COPY_ATOM::ASYNC_COPY
@@ -1093,8 +1118,9 @@ void DMAPlan::ResolveTiledParams(const AST::DMA& n, DMALoweringDecision& dec,
   // for aligned strides, so the single-path approach is faster in practice.
   // Revisit if we can isolate fast/slow paths into separate device functions
   // or if CuTe gains lighter-weight predication.
-  bool fast_path_would_cp_async =
-      dec.direction == DMADirection::G2S && threads_count % 32 == 0;
+  bool fast_path_would_cp_async = !keep_high_side &&
+                                  dec.direction == DMADirection::G2S &&
+                                  threads_count % 32 == 0;
   bool fast_path_safe = !dec.has_pred || fast_path_would_cp_async;
   if (any_stride_unknown && !assume_aligned_global && param.align_bits < 128 &&
       fast_path_safe) {
@@ -1106,8 +1132,7 @@ void DMAPlan::ResolveTiledParams(const AST::DMA& n, DMALoweringDecision& dec,
       fast_align = std::min(size_t{128}, known_side_align);
     }
     if (fast_align <= param.align_bits) fast_align = 0;
-    bool fast_cp_async = dec.direction == DMADirection::G2S &&
-                         fast_align >= 32 && threads_count % 32 == 0;
+    bool fast_cp_async = fast_path_would_cp_async && fast_align >= 32;
 
     size_t slow_box_m = static_cast<size_t>(*VIInt(param.box_shape[0]));
     size_t slow_box_n = static_cast<size_t>(*VIInt(param.box_shape[1]));

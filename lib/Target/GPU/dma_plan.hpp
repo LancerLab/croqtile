@@ -245,10 +245,8 @@ struct DMALoweringDecision {
   }
   Shape GetBoxOfFrom() const {
     if (IsTiledDMA()) { return Shape(tiled_params->box_shape); }
-    // For naive copy, use destination shape as the effective copy extent so
-    // source and destination tensors have matching dimensions.  The dest
-    // view determines how many elements to copy; the source just needs to
-    // be at least that large.
+    // The default box is in destination coordinates. Naive prefix copies
+    // restrict both views to the source shape in CuteCodeGen.
     return to_ca_shape;
   }
   Shape GetBoxOfTo() const {

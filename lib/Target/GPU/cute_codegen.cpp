@@ -4306,17 +4306,26 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
     if (n.operation == ".transp")
       transp_config = cast<TransposeConfig>(n.GetConfig())->dim_values;
 
+    // naive_copy indexes both tensors over the same logical coordinates.
+    // Restrict both views to the source extent, retaining their own strides.
+    const bool naive_prefix = n.operation == ".copy" && dma_plan->IsNaiveDMA() &&
+                              dma_plan->from_ca_shape != dma_plan->to_ca_shape;
+    const auto from_box =
+        naive_prefix ? dma_plan->from_ca_shape : dma_plan->GetBoxOfFrom();
+    const auto to_box =
+        naive_prefix ? dma_plan->from_ca_shape : dma_plan->GetBoxOfTo();
+
     // For .pad with naive copy, the source tensor covers the unpadded
     // input region.  For tiled pad, the source needs the full box shape
     // so the tiled_copy partitioning works (predicate handles OOB).
     auto f_mds_shape = (n.operation == ".pad" && !dma_plan->IsTiledDMA())
                            ? dma_plan->from_ca_shape
-                           : dma_plan->GetBoxOfFrom();
+                           : from_box;
     // For .pad the destination tensor is the full padded allocation; the
     // tiled copy only covers the inner data region (box_shape = FROM shape).
     auto t_mds_shape = (n.operation == ".pad" && dma_plan->IsTiledDMA())
                            ? t_ca->GetBlockShape()
-                           : dma_plan->GetBoxOfTo();
+                           : to_box;
     auto f_stride = dma_plan->from_strides;
     auto t_stride = dma_plan->to_strides;
     auto swizzle_mode = dma_plan->swizzle_mode;
@@ -4376,6 +4385,7 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
       choreo_unreachable("unsupported dma operation: " + n.operation + ".");
 
     // --- Shared emit helpers for .copy, .transp, and .pad ---
+    std::string dst_offset = t_mds_offset;
     auto emit_naive_copy = [&](const std::string& src, const std::string& dst,
                                const CUDA_COPY_ATOM&) {
       bool to_or_from_shared = dma_plan->direction == DMADirection::G2S ||
@@ -4396,11 +4406,22 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
       }
       if (!guard.empty()) {
         ds << d_indent << guard << "{\n";
-        ds << d_indent << "  choreo::naive_copy(" << src << ", " << dst
-           << ");\n";
+        IncrDeviceIndent();
+      }
+      if (naive_prefix && dma_plan->is_zfill) {
+        // Clear the full window in the same lane that copies the prefix.
+        const auto full_dst = GenTensorDecl(
+            RemoveSuffix(t_buf_name, ".data()"), t_buf.second,
+            t_sty->GetStorage(), t_sty->ElementType(), dma_plan->to_ca_shape,
+            false, dst_offset, ValueSTR(t_stride, false, true), {},
+            use_wgmma_layout_t, swizzle_mode);
+        ds << full_dst.second;
+        ds << d_indent << "cute::clear(" << full_dst.first << ");\n";
+      }
+      ds << d_indent << "choreo::naive_copy(" << src << ", " << dst << ");\n";
+      if (!guard.empty()) {
+        DecrDeviceIndent();
         ds << d_indent << "}\n";
-      } else {
-        ds << d_indent << "choreo::naive_copy(" << src << ", " << dst << ");\n";
       }
       // A barrier is needed when the copy touches shared memory (the data must
       // become visible across threads) or when it was guarded to run on a
@@ -4573,15 +4594,16 @@ bool CuteCodeGen::Visit(AST::DMA& n) {
         batch_f_off = f_off;
         batch_t_off = t_off;
       } else {
+        dst_offset = t_off;
         const auto f_sub = GenTensorDecl(
             RemoveSuffix(f_buf_name, ".data()"), f_buf_name,
-            f_sty->GetStorage(), f_sty->ElementType(), dma_plan->GetBoxOfFrom(),
-            false, f_off, ValueSTR(f_stride, false, true), {}, false);
+            f_sty->GetStorage(), f_sty->ElementType(), from_box, false, f_off,
+            ValueSTR(f_stride, false, true), {}, false);
         const auto t_sub = GenTensorDecl(
             RemoveSuffix(t_buf_name, ".data()"), t_buf_name,
-            t_sty->GetStorage(), t_sty->ElementType(), dma_plan->GetBoxOfTo(),
-            false, t_off, ValueSTR(t_stride, false, true), {},
-            use_wgmma_layout_t, swizzle_mode);
+            t_sty->GetStorage(), t_sty->ElementType(), to_box, false, t_off,
+            ValueSTR(t_stride, false, true), {}, use_wgmma_layout_t,
+            swizzle_mode);
         ds << f_sub.second;
         ds << t_sub.second;
         copy_src = f_sub.first;
