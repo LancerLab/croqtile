@@ -48,6 +48,7 @@ public:
     return {
         {"gfx1030", "AMD RDNA 2 (Navi 21)"},
         {"gfx1100", "AMD RDNA 3 (Navi 31)"},
+        {"gfx1200", "AMD RDNA 4 (Navi 44)"},
     };
   }
 

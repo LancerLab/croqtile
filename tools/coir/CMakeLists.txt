@@ -16,6 +16,10 @@ endif()
 # ------------------------------------------------------------------
 include(${CMAKE_SOURCE_DIR}/cmake/LLVMBootstrap.cmake)
 
+# Prebuilt LLVM/MLIR libraries are compiled with -fno-rtti; CoIR sources that
+# include MLIR headers must match to avoid undefined typeinfo symbols.
+add_compile_options(-fno-rtti)
+
 # ------------------------------------------------------------------
 # Local include paths
 # ------------------------------------------------------------------

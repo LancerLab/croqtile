@@ -6,6 +6,7 @@
 #include "preprocess.hpp"
 #include "vector_access.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <iosfwd>
 #include <memory>
 #include <set>

@@ -2049,7 +2049,7 @@ bool HIPCodeGen::Visit(AST::NamedVariableDecl& n) {
       ssm.MapHostSymbol(sname + "__device", buf_sym);
       ssm.MapHostSymbol(sname, buf_sym);
       ssm.MapDeviceSymbolIfNotExist(sname, sym);
-      global_buffers.insert(buf_sym);
+      if (!sa) global_buffers.insert(buf_sym);
       return true;
     }
 
