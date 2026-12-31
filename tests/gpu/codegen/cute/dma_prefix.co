@@ -1,0 +1,46 @@
+// RUN: choreo -es -t cute -arch=sm_90a %s -o - | FileCheck %s
+
+// A plain prefix copy must restrict both views to the source extent, keeping
+// each side's own strides, so the destination high side stays untouched.
+__co__ auto prefix_2d(s32 [2, 3] input, s32 [2, 5] init) {
+  s32 [2, 5] output;
+
+  parallel p by 1 : block {
+    parallel t by 64 : thread {
+      shared s32 [2, 5] tile;
+      dma.copy init => tile : block;
+      dma.copy input => tile : block;
+      dma.copy tile => output : block;
+    }
+  }
+
+  return output;
+}
+
+// CHECK-LABEL: __global__ void __choreo_device_prefix_2d
+// CHECK: __shape{{.*}}_input = cute::make_shape(cute::Int<2>{}, cute::Int<3>{})
+// CHECK: __stride{{.*}}_input = cute::make_stride(cute::Int<3>{}, cute::Int<1>{})
+// CHECK: __shape{{.*}}_tile = cute::make_shape(cute::Int<2>{}, cute::Int<3>{})
+// CHECK: choreo::naive_copy(__tensor{{.*}}_input, __tensor{{.*}}_tile);
+
+// zfill must clear the whole destination window before the prefix copy.
+__co__ auto prefix_zfill(s32 [2, 3] input, s32 [2, 5] init) {
+  s32 [2, 5] output;
+
+  parallel p by 1 : block {
+    parallel t by 64 : thread {
+      shared s32 [2, 5] tile;
+      dma.copy init => tile : block;
+      dma.copy.zfill input => tile : block;
+      dma.copy tile => output : block;
+    }
+  }
+
+  return output;
+}
+
+// CHECK-LABEL: __global__ void __choreo_device_prefix_zfill
+// CHECK: __shape{{.*}}_input = cute::make_shape(cute::Int<2>{}, cute::Int<3>{})
+// CHECK: __shape{{.*}}_tile = cute::make_shape(cute::Int<2>{}, cute::Int<3>{})
+// CHECK: cute::clear(__tensor{{.*}}_tile);
+// CHECK: choreo::naive_copy(__tensor{{.*}}_input, __tensor{{.*}}_tile);

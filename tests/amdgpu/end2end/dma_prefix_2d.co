@@ -1,0 +1,77 @@
+// REQUIRES: TARGET-AMDGPU
+// RUN: choreo -gs %target %amdgpu_arch %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+// --- Test 1: 2D prefix copy preserves the destination high side ---
+__co__ auto dma_copy_prefix_2d(s32 [2, 3] input, s32 [2, 5] init) {
+  s32 [2, 5] output;
+
+  parallel p by 1 : block {
+    parallel t by 64 : thread {
+      shared s32 [2, 5] tile;
+      dma.copy init => tile : block;
+      dma.copy input => tile : block;
+      dma.copy tile => output : block;
+    }
+  }
+
+  return output;
+}
+
+// --- Test 2: 2D zfill clears the destination high side ---
+__co__ auto dma_copy_zfill_2d(s32 [2, 3] input, s32 [2, 5] init) {
+  s32 [2, 5] output;
+
+  parallel p by 1 : block {
+    parallel t by 64 : thread {
+      shared s32 [2, 5] tile;
+      dma.copy init => tile : block;
+      dma.copy.zfill input => tile : block;
+      dma.copy tile => output : block;
+    }
+  }
+
+  return output;
+}
+
+int main() {
+  {
+    auto a = choreo::make_spandata<choreo::s32>(2, 3);
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 3; ++j)
+        a[i][j] = i * 3 + j + 1;
+    auto init = choreo::make_spandata<choreo::s32>(2, 5);
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 5; ++j)
+        init[i][j] = -1;
+
+    auto res = dma_copy_prefix_2d(a.view(), init.view());
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 5; ++j) {
+        int expect = (j < 3) ? (i * 3 + j + 1) : -1;
+        choreo::choreo_assert(res[i][j] == expect, "prefix_2d mismatch");
+      }
+    std::cout << "Test prefix_2d Passed" << std::endl;
+  }
+
+  {
+    auto a = choreo::make_spandata<choreo::s32>(2, 3);
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 3; ++j)
+        a[i][j] = i * 3 + j + 1;
+    auto init = choreo::make_spandata<choreo::s32>(2, 5);
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 5; ++j)
+        init[i][j] = -1;
+
+    auto res = dma_copy_zfill_2d(a.view(), init.view());
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 5; ++j) {
+        int expect = (j < 3) ? (i * 3 + j + 1) : 0;
+        choreo::choreo_assert(res[i][j] == expect, "zfill_2d mismatch");
+      }
+    std::cout << "Test zfill_2d Passed" << std::endl;
+  }
+}
+
+// CHECK: Test prefix_2d Passed
+// CHECK: Test zfill_2d Passed

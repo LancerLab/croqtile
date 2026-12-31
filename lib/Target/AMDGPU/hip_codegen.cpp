@@ -1376,13 +1376,14 @@ void HIPCodeGen::EmitDMACopy(const HIPDMALoweringDecision& dec,
   const auto to_shape = to_sty->GetShape();
   const auto& from_strides = from_sty->GetStrides();
   const auto& to_strides = to_sty->GetStrides();
-  const bool dense = from_shape.Rank() == to_shape.Rank() &&
-                     IsFlatContiguousLayout(from_shape, from_strides) &&
-                     IsFlatContiguousLayout(to_shape, to_strides);
+  const bool dense =
+      IsFlatCopyLayout(from_shape, from_strides, to_shape, to_strides);
 
   auto EmitStridedCopyLoop = [&](const Shape& shape,
                                  const ValueList& dest_strides,
                                  bool zero = false) {
+    // Avoid emitting division by a zero inner extent for an empty window.
+    if (sbe::ceq(shape.ElementCountValue(), sbe::nu(0))) return;
     EmitDMALoopHeader(level, ValueSTR(shape.ElementCountValue()));
     ds << d_indent << "  size_t __rem = __i;\n";
     for (size_t d = 0; d < shape.Rank(); ++d) {
@@ -1428,7 +1429,8 @@ void HIPCodeGen::EmitDMACopy(const HIPDMALoweringDecision& dec,
   };
 
   if (dec.is_zfill) {
-    if (dense)
+    // The fill covers the entire destination, independently of the prefix.
+    if (IsFlatContiguousLayout(to_shape, to_strides))
       EmitDenseLoop(to_size_expr + " / sizeof(" + bt_name + ")",
                     std::string("((") + bt_name + "*)" + to_expr +
                         ")[__i] = (" + bt_name + ")0;");

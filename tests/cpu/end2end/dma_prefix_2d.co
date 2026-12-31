@@ -1,0 +1,41 @@
+// REQUIRES: TARGET-CPU
+// RUN: choreo -gs %target %s | bash -s -- --execute | FileCheck --match-full-lines %s
+
+__co__ void copy_prefix(global s32 [2, 3] input, global s32 [2, 5] plain,
+                        global s32 [2, 5] zero, global s32 [2, 5 : LD, 1] padded) {
+  parallel p by 1 {
+    local s32 [2, 3] tile;
+    dma.copy input => tile;
+    dma.copy tile => plain;
+    dma.copy.zfill tile => zero;
+    dma.copy.zfill tile => padded;
+  }
+}
+
+int main() {
+  auto a = choreo::make_spandata<choreo::s32>(2, 3);
+  auto plain = choreo::make_spandata<choreo::s32>(2, 5);
+  auto zero = choreo::make_spandata<choreo::s32>(2, 5);
+  int buffer[16];
+  for (int& v : buffer) v = -1;
+  auto padded = choreo::make_strided_spanview<2, choreo::s32>(
+      buffer, {2, 5}, {8, 1});
+  for (int i = 0; i < 2; ++i) {
+    for (int j = 0; j < 3; ++j) a[i][j] = i * 3 + j + 1;
+    for (int j = 0; j < 5; ++j) plain[i][j] = zero[i][j] = -1;
+  }
+  copy_prefix(a.view(), plain.view(), zero.view(), padded);
+  for (int i = 0; i < 2; ++i) {
+    for (int j = 0; j < 5; ++j) {
+      int value = i * 3 + j + 1;
+      choreo::choreo_assert(plain[i][j] == (j < 3 ? value : -1), "copy");
+      choreo::choreo_assert(zero[i][j] == (j < 3 ? value : 0), "zfill");
+      choreo::choreo_assert(buffer[i * 8 + j] == zero[i][j], "strided zfill");
+    }
+    for (int j = 5; j < 8; ++j)
+      choreo::choreo_assert(buffer[i * 8 + j] == -1, "padding overwritten");
+  }
+  std::cout << "DMA prefix passed" << std::endl;
+}
+
+// CHECK: DMA prefix passed
